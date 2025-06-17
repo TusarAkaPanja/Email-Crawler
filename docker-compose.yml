@@ -23,6 +23,7 @@ services:
     environment:
       STORAGE_TYPE: postgresql
       DATABASE_URL: postgresql://postgres:ha2eqddg2qgh!263ahkdjwh@postgres:5432/emailcrawler
+      API_BASE: http://10.20.1.43:8035
     ports:
       - "8035:8035"
     depends_on:

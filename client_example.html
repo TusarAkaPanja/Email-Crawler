@@ -302,7 +302,10 @@
     </div>
     
     <script>
-        const API_BASE = 'http://localhost:8035';
+        // API_BASE from .env
+        const API_BASE = process.env.API_BASE || 'http://10.20.1.43:8035';
+        console.log('API_BASE:', API_BASE);
+
         let currentJobId = null;
         let eventSource = null;
         
