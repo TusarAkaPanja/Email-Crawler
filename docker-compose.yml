@@ -1,0 +1,36 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: emailcrawler
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ha2eqddg2qgh!263ahkdjwh
+    ports:
+      - "6432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  emailcrawler:
+    build: .
+    environment:
+      STORAGE_TYPE: postgresql
+      DATABASE_URL: postgresql://postgres:ha2eqddg2qgh!263ahkdjwh@postgres:5432/emailcrawler
+    ports:
+      - "8035:8035"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - .:/app
+    command: uvicorn emailcrawler.api:app --host 0.0.0.0 --port 8035 --reload
+
+volumes:
+  postgres_data: 
