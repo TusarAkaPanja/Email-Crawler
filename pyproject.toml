@@ -1,0 +1,30 @@
+[project]
+name = "core-services"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "Django==5.2.3",
+    "djangorestframework==3.16.0",
+    "djangorestframework-simplejwt[crypto]==5.5.0",
+    "django-cors-headers==4.7.0",
+    "django-ratelimit==4.1.0",
+    "django-ipware==6.0.4",
+    "python-decouple==3.8",
+    "Pillow==11.2.1",
+    "redis==6.2.0",
+    "psycopg2-binary==2.9.10",
+    "python-dotenv==1.0.1",
+    "user-agents==2.2.0",
+    "requests==2.31.0",
+    "geoip2==4.7.0",
+    "maxminddb>=2.3.0,<3.0.0",
+    "cryptography==41.0.7",
+    "pycryptodome==3.19.0",
+    "pyotp==2.9.0",
+    "qrcode==7.4.2",
+    "python-social-auth[django]==0.3.6",
+    "pyjwt[crypto]>=2.8.0",
+    "python3-saml==1.16.0",
+]

@@ -1,0 +1,811 @@
+from rest_framework import status, generics, permissions
+from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken, TokenError
+from rest_framework_simplejwt.views import TokenRefreshView
+from django.utils import timezone
+from datetime import timedelta
+from django.conf import settings
+from utils.api_response import APIResponseBuilder
+from django.contrib.auth import authenticate, get_user_model
+import uuid
+
+from .serializers import (
+    LoginSerializer, RegisterSerializer, ForgotPasswordSerializer,
+    ResetPasswordSerializer, EmailVerificationSerializer, RefreshTokenSerializer,
+    LogoutSerializer, UserInfoSerializer
+)
+from accounts.models import User, OTP, UserRoles, UserSession
+from utils.email_utils import send_verification_email, send_password_reset_email
+from .utils import (
+    DeviceTracker, LocationTracker, SessionManager, 
+    AuthenticationTracker, OTPManager, get_client_ip
+)
+from accounts.serializers import UserSerializer, OrganizationListSerializer
+
+User = get_user_model()
+
+
+class CustomTokenObtainPairView(APIView):
+    """
+    Custom login view with device tracking and location monitoring
+    """
+    serializer_class = LoginSerializer
+    permission_classes = [permissions.AllowAny]
+    
+    def post(self, request, *args, **kwargs):
+        try:
+            serializer = self.serializer_class(data=request.data)
+            
+            try:
+                if not serializer.is_valid():
+                    return APIResponseBuilder.error(
+                        message="Invalid credentials provided",
+                        errors=serializer.errors,
+                        status_code=status.HTTP_400_BAD_REQUEST
+                    )
+                
+                email = serializer.validated_data.get('email')
+                password = serializer.validated_data.get('decrypted_password')  # Use decrypted password
+                ip_address = get_client_ip(request)
+                print(f"IP Address: {ip_address}")
+                
+                # Check rate limiting
+                rate_limit_check = AuthenticationTracker.check_rate_limiting(email, ip_address)
+                if not rate_limit_check['allowed']:
+                    AuthenticationTracker.increment_rate_limiting(email, ip_address)
+                    return APIResponseBuilder.error(
+                        message=rate_limit_check['message'],
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS
+                    )
+                
+                # Try to get user
+                try:
+                    user = User.objects.get(email=email)
+                except User.DoesNotExist:
+                    user = None
+                
+                # Authenticate user (use username since EMAIL is the USERNAME_FIELD)
+                authenticated_user = authenticate(request, username=email, password=password)
+                
+                if not authenticated_user:
+                    # Log failed attempt
+                    AuthenticationTracker.log_login_attempt(
+                        user, email, request, False, 'invalid_credentials'
+                    )
+                    AuthenticationTracker.increment_rate_limiting(email, ip_address)
+                    
+                    return APIResponseBuilder.error(
+                        message="Invalid email or password",
+                        status_code=status.HTTP_401_UNAUTHORIZED
+                    )
+                
+                # Check if account is locked
+                if authenticated_user.is_account_locked:
+                    AuthenticationTracker.log_login_attempt(
+                        authenticated_user, email, request, False, 'account_locked'
+                    )
+                    return APIResponseBuilder.error(
+                        message="Account is temporarily locked due to multiple failed login attempts",
+                        status_code=status.HTTP_423_LOCKED
+                    )
+                
+                # Check if email is verified
+                if not authenticated_user.is_email_verified:
+                    AuthenticationTracker.log_login_attempt(
+                        authenticated_user, email, request, False, 'email_not_verified'
+                    )
+                    return APIResponseBuilder.error(
+                        message="Please verify your email address before logging in",
+                        status_code=status.HTTP_403_FORBIDDEN
+                    )
+                
+                # Track device and location
+                device, device_created = DeviceTracker.get_or_create_device(authenticated_user, request)
+                location, location_created = LocationTracker.get_or_create_location(
+                    authenticated_user, device, request
+                )
+                
+                # Check device restrictions (single-device login)
+                device_check = DeviceTracker.check_device_restrictions(authenticated_user, device)
+                if not device_check['allowed']:
+                    AuthenticationTracker.log_login_attempt(
+                        authenticated_user, email, request, False, 'multiple_device_login'
+                    )
+                    
+                    # Get active session info
+                    active_sessions = UserSession.objects.filter(
+                        user=authenticated_user,
+                        is_active=True,
+                        expires_at__gt=timezone.now()
+                    ).exclude(device=device)
+                    
+                    if active_sessions.exists():
+                        active_session = active_sessions.first()
+                        return APIResponseBuilder.error(
+                            message="You are already logged in from another device",
+                            status_code=status.HTTP_409_CONFLICT
+                        )
+                
+                # # Check location restrictions
+                # location_check = LocationTracker.check_location_restrictions(authenticated_user, location)
+                # if not location_check['allowed']:
+                #     if location_check.get('requires_verification'):
+                #         # Send OTP for location verification
+                #         otp_code, otp_record = OTPManager.create_otp(
+                #             authenticated_user, 'two_factor', authenticated_user.email
+                #         )
+                        
+                #         # Send OTP email
+                #         send_email(
+                #             subject="Security Alert - New Login Location",
+                #             template="emails/security_alert.html",
+                #             context={
+                #                 'user': authenticated_user,
+                #                 'otp_code': otp_code,
+                #                 'location': f"{location.city}, {location.country}",
+                #                 'device': device.device_name,
+                #                 'ip_address': ip_address
+                #             },
+                #             to_email=authenticated_user.email
+                #         )
+                        
+                #         return APIResponseBuilder.error(
+                #             message=location_check['message'],
+                #             status_code=status.HTTP_202_ACCEPTED
+                #         )
+                #     else:
+                #         AuthenticationTracker.log_login_attempt(
+                #             authenticated_user, email, request, False, location_check['reason']
+                #         )
+                #         return APIResponseBuilder.error(
+                #             message=location_check['message'],
+                #             status_code=status.HTTP_403_FORBIDDEN
+                #         )
+                
+                # Generate JWT tokens
+                refresh = RefreshToken.for_user(authenticated_user)
+                access_token = refresh.access_token
+                
+                # Get refresh token's JTI for session tracking
+                refresh_jti = refresh.payload.get('jti')
+                
+                # Create session record using refresh token's JTI
+                session = SessionManager.create_session(
+                    authenticated_user, device, location, refresh_jti
+                )
+                
+                # Generate unique JTI for access token
+                access_jti = str(uuid.uuid4())
+                
+                # Add custom claims to access token
+                access_token['device_id'] = device.device_id
+                access_token['session_key'] = session.session_key  # Use session's generated key
+                access_token['jti'] = access_jti  # Add unique JTI for access token
+                
+                # End other sessions if single-device login is enabled
+                if getattr(settings, 'DEVICE_TRACKING', {}).get('ENABLE_SINGLE_DEVICE_LOGIN', True):
+                    SessionManager.end_other_sessions(authenticated_user, session.id)
+                
+                # Update device and location trust status for first-time logins
+                if device_created or not device.is_trusted:
+                    device.is_trusted = True
+                    device.save()
+                
+                if location_created or not location.is_trusted:
+                    location.is_trusted = True
+                    location.save()
+                
+                # Update user's last login
+                authenticated_user.last_login = timezone.now()
+                authenticated_user.save()
+                
+                # Log successful attempt
+                AuthenticationTracker.log_login_attempt(
+                    authenticated_user, email, request, True
+                )
+                
+                # Prepare response data
+                user_data = UserSerializer(authenticated_user).data
+                user_data['role'] = {
+                    'name': authenticated_user.role.name,
+                    'display_name': authenticated_user.role.display_name
+                }
+                
+                response_data = {
+                    'access': str(access_token),
+                    'refresh': str(refresh),
+                    'user': user_data,
+                    'session': {
+                        'id': session.id,
+                        'expires_at': session.expires_at,
+                        'device': {
+                            'id': device.id,
+                            'name': device.device_name,
+                            'type': device.device_type,
+                            'is_new': device_created
+                        },
+                        'location': {
+                            'city': location.city,
+                            'country': location.country,
+                            'is_new': location_created
+                        }
+                    }
+                }
+                
+                return APIResponseBuilder.success(
+                    message="Login successful",
+                    data=response_data,
+                    status_code=status.HTTP_200_OK
+                )
+                
+            except Exception as e:
+                return APIResponseBuilder.error(
+                    message="An error occurred during login",
+                    errors={'error': str(e)},
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+            
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message="An error occurred during login",
+                errors={'error': str(e)},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class CustomTokenRefreshView(TokenRefreshView):
+    """
+    Custom token refresh view with session tracking
+    
+    Token Refresh Behavior:
+    - Access tokens: 1 hour lifetime, generated fresh on each refresh
+    - Refresh tokens: 30 days lifetime, same token reused (no rotation)
+    - Blacklisting: Only occurs during logout or security issues, NOT during refresh
+    - Session tracking: Updates session activity and refresh count
+    """
+    serializer_class = RefreshTokenSerializer
+    permission_classes = [permissions.AllowAny]
+    
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        
+        try:
+            if not serializer.is_valid():
+                return APIResponseBuilder.error(
+                    message="Invalid refresh token",
+                    errors=serializer.errors,
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            
+            refresh_token = serializer.validated_data['refresh']
+            
+            try:
+                # Decode the refresh token to get user info and JTI
+                refresh = RefreshToken(refresh_token)
+                user_id = refresh.payload.get('user_id')
+                refresh_jti = refresh.payload.get('jti')
+                
+                if not user_id or not refresh_jti:
+                    return APIResponseBuilder.error(
+                        message="Invalid refresh token format",
+                        status_code=status.HTTP_401_UNAUTHORIZED
+                    )
+                
+                try:
+                    user = User.objects.get(id=user_id)
+                except User.DoesNotExist:
+                    return APIResponseBuilder.error(
+                        message="User not found",
+                        status_code=status.HTTP_401_UNAUTHORIZED
+                    )
+                
+                # Find the session associated with this refresh token's JTI
+                session = UserSession.objects.filter(
+                    user=user,
+                    jwt_token_id=refresh_jti,
+                    is_active=True
+                ).first()
+                
+                if not session:
+                    return APIResponseBuilder.error(
+                        message="Session not found or expired",
+                        status_code=status.HTTP_401_UNAUTHORIZED
+                    )
+                
+                # Check if session is expired
+                if session.is_expired:
+                    session.end_session()
+                    return APIResponseBuilder.error(
+                        message="Session has expired. Please login again.",
+                        status_code=status.HTTP_401_UNAUTHORIZED
+                    )
+                
+                # Check if user account is still active and not locked
+                if not user.is_active or user.is_account_locked:
+                    session.end_session()
+                    return APIResponseBuilder.error(
+                        message="Account is no longer active",
+                        status_code=status.HTTP_401_UNAUTHORIZED
+                    )
+                
+                # Generate new access token
+                new_access_token = refresh.access_token
+                
+                # Generate new JTI for the access token
+                access_jti = str(uuid.uuid4())
+                
+                # Add custom claims to access token
+                new_access_token['device_id'] = session.device.device_id
+                new_access_token['session_key'] = session.session_key
+                new_access_token['jti'] = access_jti
+                
+                # Update session tracking
+                session.refresh_token_used()
+                
+                # Extend session if needed
+                SessionManager.extend_session_if_needed(session)
+                
+                # Update user's last activity
+                user.last_login = timezone.now()
+                user.save(update_fields=['last_login'])
+                
+                return APIResponseBuilder.success(
+                    message="Token refreshed successfully",
+                    data={
+                        'access': str(new_access_token),
+                        'refresh': refresh_token,  # Keep using the original refresh token
+                        'session': {
+                            'expires_at': session.expires_at,
+                            'refresh_count': session.refresh_token_used_count
+                        }
+                    },
+                    status_code=status.HTTP_200_OK
+                )
+                
+            except TokenError as e:
+                # Handle specific token errors
+                error_message = "Invalid or expired refresh token"
+                if "blacklisted" in str(e).lower():
+                    error_message = "Refresh token has been blacklisted"
+                elif "expired" in str(e).lower():
+                    error_message = "Refresh token has expired"
+                    
+                return APIResponseBuilder.error(
+                    message=error_message,
+                    status_code=status.HTTP_401_UNAUTHORIZED
+                )
+                
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message="An error occurred during token refresh",
+                errors={'error': str(e)},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class ForceLogoutOtherDeviceView(APIView):
+    """
+    Force logout from other devices to allow single-device login
+    """
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def post(self, request):
+        try:
+            email = request.user.email
+            
+            if not email:
+                return APIResponseBuilder.error(
+                    message="Email is required",
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            
+            # Authenticate user
+            user = authenticate(request, email=email)
+            if not user:
+                return APIResponseBuilder.error(
+                    message="Invalid credentials",
+                    status_code=status.HTTP_401_UNAUTHORIZED
+                )
+            
+            # End all active sessions
+            SessionManager.end_other_sessions(user)
+            
+            return APIResponseBuilder.success(
+                message="Successfully logged out from all other devices",
+                status_code=status.HTTP_200_OK
+            )
+        
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message="An error occurred",
+                errors={'error': str(e)},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class LogoutView(APIView):
+    """
+    Logout and end current session
+    """
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def post(self, request):
+        try:
+            refresh_token = request.data.get('refresh_token')
+            print(f"Refresh Token: {refresh_token}")
+            
+            if refresh_token:
+                try:
+                    # Decode refresh token to get JTI
+                    token = RefreshToken(refresh_token)
+                    print(f"Token: {token}")
+                    refresh_jti = token.payload.get('jti')
+                    print(f"Refresh JTI: {refresh_jti}")
+                    
+                    if refresh_jti:
+                        # Find and end the session using refresh token's JTI
+                        session = UserSession.objects.filter(
+                            user=request.user,
+                            jwt_token_id=refresh_jti,
+                            is_active=True
+                        ).first()
+                        
+                        if session:
+                            session.end_session()
+                            print(f"Session ended for JTI: {refresh_jti}")
+                        else:
+                            print(f"No active session found for JTI: {refresh_jti}")
+                    
+                    # Blacklist the refresh token
+                    token.blacklist()
+                    print(f"Token blacklisted successfully")
+                    
+                except TokenError as e:
+                    print(f"Token Error: {str(e)} - either invalid or already blacklisted")
+                    # Token is invalid or already blacklisted, but we can still try to end sessions
+                    # End any active session for the user as fallback
+                    fallback_session = UserSession.objects.filter(
+                        user=request.user,
+                        is_active=True
+                    ).first()
+                    if fallback_session:
+                        fallback_session.end_session()
+                        print(f"Fallback: Ended session {fallback_session.id}")
+                except Exception as e:
+                    print(f"Unexpected error during token processing: {str(e)}")
+                    # Still try to end user sessions as fallback
+                    fallback_session = UserSession.objects.filter(
+                        user=request.user,
+                        is_active=True
+                    ).first()
+                    if fallback_session:
+                        fallback_session.end_session()
+            else:
+                # End all sessions for the user
+                session = UserSession.objects.filter(
+                    user=request.user,
+                    is_active=True
+                ).first()
+                print(f"Session: {session}")
+                if session:
+                    session.end_session()
+                # SessionManager.end_other_sessions(request.user)
+            
+            return APIResponseBuilder.success(
+                message="Logout successful",
+                status_code=status.HTTP_200_OK
+            )
+            
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message="An error occurred during logout",
+                errors={'error': str(e)},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class UserSessionsView(APIView):
+    """
+    Get user's active sessions
+    """
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get(self, request):
+        try:
+            sessions = UserSession.objects.filter(
+                user=request.user,
+                is_active=True,
+                expires_at__gt=timezone.now()
+            ).select_related('device', 'location')
+            
+            sessions_data = []
+            for session in sessions:
+                sessions_data.append({
+                    'id': session.id,
+                    'device': {
+                        'name': session.device.device_name,
+                        'type': session.device.device_type,
+                        'browser': session.device.browser_name,
+                        'os': session.device.operating_system,
+                    },
+                    'location': {
+                        'city': session.location.city,
+                        'country': session.location.country,
+                        'ip_address': session.location.ip_address,
+                    },
+                    'login_at': session.login_at,
+                    'last_activity_at': session.last_activity_at,
+                    'expires_at': session.expires_at,
+                    'is_current': session.device.device_id == DeviceTracker.generate_device_fingerprint(request)
+                })
+            
+            return APIResponseBuilder.success(
+                data={'sessions': sessions_data}    
+            )
+        
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message="An error occurred while fetching sessions",
+                errors={'error': str(e)},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+
+class EndSessionView(APIView):
+    """
+    End a specific session
+    """
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def post(self, request):
+        try:
+            session_id = request.data.get('session_id')
+            
+            if not session_id:
+                return APIResponseBuilder.error(
+                    message="Session ID is required",
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            
+            session = UserSession.objects.filter(
+                id=session_id,
+                user=request.user,
+                is_active=True
+            ).first()
+            
+            if not session:
+                return APIResponseBuilder.error(
+                    message="Session not found",
+                    status_code=status.HTTP_404_NOT_FOUND
+                )
+            
+            session.end_session()
+            
+            return APIResponseBuilder.success(
+                message="Session ended successfully"
+            )
+        
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message="An error occurred while ending session",
+                errors={'error': str(e)},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class LoginView(APIView):
+    """User login endpoint"""
+    serializer_class = LoginSerializer
+    
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        
+        user = serializer.validated_data['user']
+        
+        # Generate JWT tokens
+        refresh = RefreshToken.for_user(user)
+        
+        return APIResponseBuilder.success(
+            message='Login successful',
+            data={
+                'user': {
+                'uid': user.uid,
+                'email': user.email,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'role': user.role,
+                'is_email_verified': user.is_email_verified
+            },
+            'tokens': {
+                'access': str(refresh.access_token),
+                'refresh': str(refresh)
+            }
+        })
+
+
+class RegisterView(APIView):
+    """User registration endpoint"""
+    serializer_class = RegisterSerializer
+    permission_classes = [permissions.AllowAny]
+    
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        
+        user = serializer.save()
+        
+        # Send verification email (function to be implemented in utils)
+        # send_verification_email(user)
+        
+        return APIResponseBuilder.success(
+            message='Registration successful. Please check your email for verification.',
+            data={
+                'user': {
+                'uid': user.uid,
+                'email': user.email,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'role': user.role
+            },
+            },
+            status_code=status.HTTP_201_CREATED
+        )
+        
+    
+class RefreshTokenView(APIView):
+    """Refresh token endpoint"""
+    serializer_class = RefreshTokenSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        return APIResponseBuilder.success(
+            message='Token refreshed successfully',
+            data={
+                'tokens': {
+                'access': str(serializer.validated_data['access']),
+                'refresh': str(serializer.validated_data['refresh'])
+            }
+        }, status_code=status.HTTP_200_OK)
+
+class ForgotPasswordView(generics.GenericAPIView):
+    """Forgot password endpoint"""
+    serializer_class = ForgotPasswordSerializer
+    permission_classes = [permissions.AllowAny]
+    
+    def post(self, request):
+        try:
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            
+            user = serializer.user
+            
+            # Create password reset token
+            expires_at = timezone.now() + timedelta(minutes=2)
+            otp = OTP.objects.create(
+                user=user,
+                type=OTP.Type.PASSWORD_RESET,
+                expires_at=expires_at,
+                otp=otp
+            )
+            
+            return APIResponseBuilder.success(message="Password reset OTP sent successfully")
+        except Exception as e:
+            return APIResponseBuilder.error(message="Password reset email sent successfully", errors=serializer.errors)
+    
+        
+
+
+class ResetPasswordView(APIView):
+    """Reset password endpoint"""
+    serializer_class = ResetPasswordSerializer
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        try:
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            user = serializer.validated_data['user']
+            token_obj = serializer.validated_data['token_obj']
+
+            new_password = serializer.validated_data['decrypted_new_password']
+            
+            # Update password
+            user.set_password(new_password)
+            user.save()
+            
+            # Mark token as used
+            token_obj.is_used = True
+            token_obj.save()
+        
+            return APIResponseBuilder.success(message="Password reset successful")
+        except Exception as e:
+            return APIResponseBuilder.error(message="Password reset failed", errors=serializer.errors)
+    
+
+class EmailVerificationView(APIView):
+    """Email verification endpoint"""
+    serializer_class = EmailVerificationSerializer
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        try:
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            token_obj = serializer.token_obj
+            user = token_obj.user
+            
+            # Mark email as verified
+            user.is_email_verified = True
+            user.save()
+            
+            # Mark token as used
+            token_obj.is_used = True
+            token_obj.save()
+            
+            return APIResponseBuilder.success(message="Email verified successfully")
+        except Exception as e:
+            return APIResponseBuilder.error(message="Email verification failed", errors=serializer.errors)
+
+
+class ResendVerificationView(APIView):
+    """Resend email verification"""
+    serializer_class = EmailVerificationSerializer
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        try:
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            email = request.data.get('email')
+            if not email:
+                return APIResponseBuilder.error(message="Email is required", status_code=status.HTTP_400_BAD_REQUEST)
+            
+            try:
+                user = User.objects.get(email=email, is_active=True)
+            except User.DoesNotExist:
+                return APIResponseBuilder.error(message="User not found", status_code=status.HTTP_404_NOT_FOUND)
+            
+            if user.is_email_verified:
+                return APIResponseBuilder.error(message="Email is already verified", status_code=status.HTTP_200_OK)
+            
+            # Create new verification token
+            expires_at = timezone.now() + timedelta(days=1)
+            otp = OTPManager.generate_otp()
+            verification_otp = OTP.objects.create(
+                user=user,
+                type=OTP.Type.EMAIL_VERIFICATION,
+                expires_at=expires_at,
+                otp=otp
+            )   
+            # Send verification email (function to be implemented in utils)
+            # send_verification_email(user, verification_token.token)
+            
+            return APIResponseBuilder.success(message="Verification email sent successfully")
+        
+        except Exception as e:
+            return APIResponseBuilder.error(message="An error occurred while sending verification email", errors=serializer.errors)
+        
+
+
+
+class UserInfoView(APIView):
+    """Get current user information"""
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = UserInfoSerializer
+
+    def get(self, request):
+        user = request.user
+        serializer = self.get_serializer(user)
+        
+        return APIResponseBuilder.success(
+            message="User information retrieved successfully",
+            data=serializer.data
+        )

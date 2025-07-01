@@ -1,0 +1,35 @@
+Django==5.0.1
+djangorestframework==3.14.0
+djangorestframework-simplejwt[crypto]==5.5.0  # For enhanced JWT token security with crypto support
+django-cors-headers==4.3.1
+python-decouple==3.8
+Pillow==10.2.0
+# celery==5.3.4
+redis==5.0.1
+psycopg2-binary==2.9.9
+python-dotenv==1.0.0
+
+# Additional dependencies for comprehensive authentication system
+user-agents==2.2.0           # For parsing user agent strings and device detection
+requests==2.31.0             # For making HTTP requests to geolocation APIs
+django-ratelimit==4.1.0      # For rate limiting login attempts
+django-ipware==6.0.4         # For getting client IP addresses
+geoip2==4.7.0                # For local IP geolocation (optional)
+maxminddb>=2.3.0,<3.0.0      # MaxMind database for geolocation (compatible with geoip2)
+cryptography==41.0.7         # For enhanced cryptographic operations
+pycryptodome==3.19.0         # For additional crypto functions
+pyotp==2.9.0                 # For TOTP (Time-based One-Time Password) generation
+qrcode==7.4.2                # For generating QR codes for 2FA setup
+
+# Optional: For future SSO implementation
+python-social-auth[django]==0.3.6  # For social authentication
+pyjwt[crypto]>=2.8.0         # Enhanced JWT with crypto support
+python3-saml==1.16.0         # For SAML SSO support
+
+# # Email and notification enhancements
+# django-ses==3.5.0            # For Amazon SES email backend (optional)
+# sendgrid==6.10.0             # For SendGrid email backend (optional)
+
+# # Security enhancements
+# django-axes==6.1.1           # For additional brute force protection (optional)
+# django-security==0.17.0      # Additional security middleware (optional)
