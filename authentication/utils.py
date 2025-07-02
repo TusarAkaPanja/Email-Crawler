@@ -131,17 +131,17 @@ class DeviceTracker:
     @staticmethod
     def check_device_restrictions(user, device):
         """
-        Check if device login is allowed (max 2 devices)
+        Check if device login is allowed (max 2 different devices)
         """
-        # Count active sessions excluding current device
-        active_sessions_count = UserSession.objects.filter(
+        # Count active sessions from OTHER devices (distinct devices)
+        other_devices_count = UserSession.objects.filter(
             user=user,
             is_active=True,
             expires_at__gt=timezone.now()
-        ).exclude(device=device).count()
+        ).exclude(device=device).values('device').distinct().count()
         
-        # Allow if under 2 device limit
-        if active_sessions_count < 2:
+        # Allow if under 2 different device limit
+        if other_devices_count < 2:
             return {'allowed': True}
         
         return {
@@ -305,19 +305,34 @@ class SessionManager:
     @staticmethod
     def _enforce_concurrent_device_limits(user, current_device):
         """
-        Enforce 2 device limit by removing oldest session when exceeded
+        Enforce session limits:
+        1. End any existing sessions from the same device
+        2. If we have 2 different devices, remove the oldest one
         """
-        # Get current active sessions (excluding current device if it exists)
-        active_sessions = UserSession.objects.filter(
+        # First: End any existing active sessions from the SAME device
+        same_device_sessions = UserSession.objects.filter(
+            user=user,
+            device=current_device,
+            is_active=True,
+            expires_at__gt=timezone.now()
+        )
+        
+        for session in same_device_sessions:
+            session.end_session()
+            print(f"Ended previous session from same device: {session.id}")
+        
+        # Second: Check sessions from OTHER devices and enforce 2-device limit
+        other_device_sessions = UserSession.objects.filter(
             user=user,
             is_active=True,
             expires_at__gt=timezone.now()
         ).exclude(device=current_device).order_by('last_activity_at')
         
-        # If we have 2 or more sessions, remove the oldest one to make room
-        if active_sessions.count() >= 2:
-            oldest_session = active_sessions.first()
+        # If we have 2 or more sessions from OTHER devices, remove the oldest one
+        if other_device_sessions.count() >= 2:
+            oldest_session = other_device_sessions.first()
             oldest_session.end_session()
+            print(f"Ended oldest session from different device: {oldest_session.id}")
     
     @staticmethod
     def end_other_sessions(user, current_session_id: str = None):

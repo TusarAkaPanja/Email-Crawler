@@ -4,10 +4,17 @@ from django.http import JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from django.contrib.auth import get_user_model
 from django.urls import resolve
+from django.utils import timezone
 from rest_framework_simplejwt.tokens import UntypedToken
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 
 User = get_user_model()
+
+# Import UserSession here to avoid circular imports
+try:
+    from accounts.models import UserSession
+except ImportError:
+    UserSession = None
 
 
 class RoleBasedAuthMiddleware(MiddlewareMixin):
@@ -51,6 +58,8 @@ class RoleBasedAuthMiddleware(MiddlewareMixin):
             )
             
             user_id = decoded_token.get('user_id')
+            session_key = decoded_token.get('session_key')
+            
             if not user_id:
                 raise InvalidToken('Token does not contain user_id')
             
@@ -62,6 +71,33 @@ class RoleBasedAuthMiddleware(MiddlewareMixin):
                         'error': 'Account deactivated',
                         'message': 'Your account has been deactivated'
                     }, status=401)
+                
+                # Validate session if session_key is present in token
+                if session_key and UserSession:
+                    try:
+                        session = UserSession.objects.get(
+                            user=user,
+                            session_key=session_key,
+                            is_active=True
+                        )
+                        
+                        # Check if session is expired
+                        if session.is_expired:
+                            session.end_session()
+                            return JsonResponse({
+                                'error': 'Session expired',
+                                'message': 'Your session has expired. Please login again.'
+                            }, status=401)
+                        
+                        # Update last activity
+                        session.last_activity_at = timezone.now()
+                        session.save(update_fields=['last_activity_at'])
+                        
+                    except UserSession.DoesNotExist:
+                        return JsonResponse({
+                            'error': 'Session invalid',
+                            'message': 'Your session is no longer valid. Please login again.'
+                        }, status=401)
                 
                 # Add user to request
                 request.user = user

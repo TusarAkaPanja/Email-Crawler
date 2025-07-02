@@ -106,14 +106,15 @@ class CustomTokenObtainPairView(APIView):
                 )
                 
                 # Check device restrictions (2 device limit)
-                active_sessions_count = UserSession.objects.filter(
+                # Count active sessions from OTHER devices (not same device)
+                other_devices_count = UserSession.objects.filter(
                     user=authenticated_user,
                     is_active=True,
                     expires_at__gt=timezone.now()
-                ).exclude(device=device).count()
+                ).exclude(device=device).values('device').distinct().count()
                 
-                # If user already has 2 active sessions, reject the login
-                if active_sessions_count >= 2:
+                # If user already has 2 DIFFERENT devices active, reject the login
+                if other_devices_count >= 2:
                     AuthenticationTracker.log_login_attempt(
                         authenticated_user, email, request, False, 'concurrent_device_limit'
                     )
@@ -380,35 +381,22 @@ class CustomTokenRefreshView(TokenRefreshView):
             )
 
 
-class ForceLogoutOtherDeviceView(APIView):
+class ForceLogoutAllDevicesView(APIView):
     """
-    Force logout from other devices to allow single-device login
+    Force logout from all devices to allow single-device login
     """
     permission_classes = [permissions.IsAuthenticated]
     
     def post(self, request):
         try:
-            email = request.user.email
+            user = request.user
             
-            if not email:
-                return APIResponseBuilder.error(
-                    message="Email is required",
-                    status_code=status.HTTP_400_BAD_REQUEST
-                )
-            
-            # Authenticate user
-            user = authenticate(request, email=email)
-            if not user:
-                return APIResponseBuilder.error(
-                    message="Invalid credentials",
-                    status_code=status.HTTP_401_UNAUTHORIZED
-                )
-            
-            # End all active sessions
+            # End all active sessions - this will make all associated tokens invalid
+            # because the middleware now validates session status
             SessionManager.end_other_sessions(user)
             
             return APIResponseBuilder.success(
-                message="Successfully logged out from all other devices",
+                message="Successfully logged out from all devices",
                 status_code=status.HTTP_200_OK
             )
         

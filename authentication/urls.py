@@ -21,7 +21,7 @@ urlpatterns = [
     path('reset-password/', views.ResetPasswordView.as_view(), name='reset_password'), # reset password
     
     # Device and Location Management
-    path('force-logout-other-device/', views.ForceLogoutOtherDeviceView.as_view(), name='force_logout_other_device'), # force logout other device
+    path('force-logout-all-devices/', views.ForceLogoutAllDevicesView.as_view(), name='force_logout_all_devices'), # force logout all devices
     # path('verify-location-otp/', views.VerifyLocationOTPView.as_view(), name='verify_location_otp'), # verify location otp
     
     # Session Management

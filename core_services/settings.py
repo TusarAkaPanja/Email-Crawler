@@ -139,8 +139,8 @@ REST_FRAMEWORK = {
 
 # Simple JWT
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(seconds=40),  # 1 hour access token
-    'REFRESH_TOKEN_LIFETIME': timedelta(minutes=2),  # 30 day refresh token for month-long sessions
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=1),  # 1 hour access token
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=30),  # 30 day refresh token for month-long sessions
     'ROTATE_REFRESH_TOKENS': False,  # Don't rotate refresh tokens - keep them valid for 30 days
     'BLACKLIST_AFTER_ROTATION': False,  # Not applicable since rotation is disabled
     'UPDATE_LAST_LOGIN': True,
