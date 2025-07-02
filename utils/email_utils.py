@@ -55,38 +55,49 @@ The CliniDent Team
         return False
 
 
-def send_password_reset_email(user, token):
+def send_password_reset_email(user, otp_code, expiry_minutes=2):
     """
     Send password reset email to user
     Note: Email sending function left blank as requested by user
     """
     try:
-        # TODO: Implement email sending logic here
-        # The user mentioned they will complete this part
+        context = {
+            'user': user,
+            'otp_code': otp_code,
+            'frontend_url': getattr(settings, 'FRONTEND_URL', 'http://localhost:3000'),
+            'expiry_minutes': expiry_minutes
+        }
         
-        # Example structure:
-        # reset_url = f"{settings.FRONTEND_URL}/reset-password?token={token}"
-        # 
-        # context = {
-        #     'user': user,
-        #     'reset_url': reset_url,
-        #     'frontend_url': settings.FRONTEND_URL
-        # }
-        # 
-        # html_template = get_template('emails/password_reset.html')
-        # html_content = html_template.render(context)
-        # text_content = strip_tags(html_content)
-        # 
-        # email = EmailMultiAlternatives(
-        #     subject='Password Reset Request',
-        #     body=text_content,
-        #     from_email=settings.DEFAULT_FROM_EMAIL,
-        #     to=[user.email]
-        # )
-        # email.attach_alternative(html_content, "text/html")
-        # email.send()
+        html_template = get_template('emails/password_reset.html')
+        html_content = html_template.render(context)
+        text_content = strip_tags(html_content)
         
-        logger.info(f"Password reset email prepared for {user.email}")
+        # Create plain text version
+        text_content = f"""
+Hello {user.first_name or 'there'}!
+
+We received a request to reset your password. To proceed with the reset, please use the following verification code:
+
+Verification Code: {otp_code}
+
+Important: This verification code will expire in {expiry_minutes} minutes for security reasons.
+
+If you didn't request a password reset, please ignore this email.
+
+Best regards,
+The CliniDent Team
+        """.strip()
+
+        email = EmailMultiAlternatives(
+            subject='Password Reset Request - CliniDent',
+            body=text_content,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[user.email]
+        )
+        email.attach_alternative(html_content, "text/html")
+        email.send()
+        
+        logger.info(f"Password reset email sent to {user.email}")
         return True
         
     except Exception as e:
@@ -151,18 +162,37 @@ The CliniDent Team
         return False
 
 
-def send_password_change_notification(user):
+def send_password_reset_success_email(user):
     """
-    Send notification email when password is changed
-    Note: Email sending function left blank as requested by user
+    Send notification email when password is reset successfully
     """
     try:
-        # TODO: Implement email sending logic here
-        # The user mentioned they will complete this part
+        context = {
+            'user': user,
+            'frontend_url': getattr(settings, 'FRONTEND_URL', 'http://localhost:3000')
+        }
         
-        logger.info(f"Password change notification prepared for {user.email}")
+        html_template = get_template('emails/password_reset_success.html')
+        html_content = html_template.render(context)
+
+        text_content = f"""
+        Congratulations! Your password has been reset successfully. You can now login with your new password.
+        Please note that you will be logged out from all other devices.
+        If you have any questions or need assistance getting started, our support team is here to help. Don't hesitate to reach out!
+        """.strip()
+        
+        email = EmailMultiAlternatives(
+            subject='Password Reset Success! - CliniDent',
+            body=text_content,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[user.email]
+        )
+        email.attach_alternative(html_content, "text/html")
+        email.send()
+        
+        logger.info(f"Password reset success email sent to {user.email}")
         return True
         
     except Exception as e:
-        logger.error(f"Error sending password change notification to {user.email}: {str(e)}")
+        logger.error(f"Error sending password reset success email to {user.email}: {str(e)}")
         return False 

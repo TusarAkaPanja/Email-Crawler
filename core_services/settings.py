@@ -263,6 +263,7 @@ ROLE_EXEMPT_URLS = [
     'api/auth/reset-password/',
     'api/auth/refresh/',
     'api/auth/verify-email/',
+    'api/auth/verify-otp/',
     'api/auth/resend-verification/',
     'api/docs/',
     'api/schema/',

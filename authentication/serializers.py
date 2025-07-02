@@ -7,6 +7,7 @@ from django.utils import timezone
 from datetime import timedelta
 from accounts.models import User, UserRoles, OTP
 from utils.crypto_utils import PasswordCrypto
+from .utils import OTPManager
 
 User = get_user_model()
 
@@ -277,8 +278,7 @@ class EmailVerificationSerializer(serializers.Serializer):
         if user.is_email_verified:
             raise serializers.ValidationError({"email": "Email is already verified."})
         
-        # Verify OTP
-        from .utils import OTPManager
+        # Verify OTP    
         is_valid, message = OTPManager.verify_otp(user, otp_code, 'email_verification')
         
         if not is_valid:
@@ -452,10 +452,56 @@ class ForgotPasswordSerializer(serializers.Serializer):
     """
     email = serializers.EmailField(required=True)
 
-    def validate_email(self, value):
-        if not User.objects.filter(email=value).exists():
+    def validate(self, attrs):
+        email = attrs.get('email')
+        user = User.objects.filter(email=email, is_active=True).first()
+        if not user:
             raise serializers.ValidationError("User with this email does not exist.")
-        return value
+        # add user to validated data
+        attrs['user'] = user
+        return attrs
+
+class VerifyOTPSerializer(serializers.Serializer):
+    """
+    Serializer for verifying any OTP type
+    """
+    email = serializers.EmailField(required=True)
+    otp = serializers.CharField(required=True, max_length=6, min_length=6)
+    otp_type = serializers.ChoiceField(choices=[
+        ('email_verification', 'Email Verification'),
+        ('phone_verification', 'Phone Verification'),
+        ('password_reset', 'Password Reset'),
+        ('two_factor', 'Two Factor Authentication'),
+        ('organization_invite', 'Organization Invitation'),
+    ])
+    
+    def validate(self, attrs):
+        email = attrs.get('email')
+        otp_code = attrs.get('otp')
+        otp_type = attrs.get('otp_type')
+        
+        # Check if user exists
+        try:
+            user = User.objects.get(email=email, is_active=True)
+        except User.DoesNotExist:
+            raise serializers.ValidationError({"email": "User with this email does not exist."})
+        
+        # Verify OTP using OTPManager
+        is_valid, message = OTPManager.verify_otp(user, otp_code, otp_type)
+        
+        if not is_valid:
+            raise serializers.ValidationError({"otp": message})
+        
+        # Store user and validated data for the view
+        attrs['user'] = user
+        attrs['otp_record'] = OTP.objects.get(
+            user=user,
+            otp_type=otp_type,
+            otp_hash=OTPManager.hash_otp(otp_code),
+            is_used=True  # It was marked as used by verify_otp
+        )
+        
+        return attrs
 
 
 class ResetPasswordSerializer(serializers.Serializer):
@@ -463,22 +509,53 @@ class ResetPasswordSerializer(serializers.Serializer):
     Serializer for resetting password with OTP
     """
     email = serializers.EmailField(required=True)
-    otp = serializers.CharField(required=True, max_length=6)
+    otp_code = serializers.CharField(required=True, max_length=6, min_length=6)
     new_password = serializers.CharField(required=True)
 
     def validate(self, attrs):
-        # Decrypt passwords
-        try:
-            new_password = PasswordCrypto.decrypt_password(attrs['new_password'])
-            attrs['decrypted_new_password'] = new_password
-        except Exception as e:
-            raise serializers.ValidationError("Invalid password format.")
+        email = attrs.get('email')
+        otp_code = attrs.get('otp_code')
         
+        # Check if user exists
+        try:
+            user = User.objects.get(email=email, is_active=True)
+        except User.DoesNotExist:
+            raise serializers.ValidationError({"email": "User with this email does not exist."})
+        
+        # Validate otp code
+        otp_record = OTP.objects.filter(
+            user=user,
+            otp_hash=OTPManager.hash_otp(otp_code), 
+            otp_type='password_reset'
+        ).first()
+        if not otp_record:
+            raise serializers.ValidationError({"otp_code": "Invalid OTP code."})
+        
+        # Validate otp code is not used
+        if otp_record.is_used:
+            raise serializers.ValidationError({"otp_code": "OTP code has already been used."})
+        
+        # Validate otp code is not expired
+        if otp_record.expires_at < timezone.now():
+            raise serializers.ValidationError({"otp_code": "OTP code has expired."})
+        
+        # add user and otp record to validated data
+        attrs['user'] = user
+        attrs['otp_record'] = otp_record
+        
+        # Handle password decryption
+        if ':' in attrs['new_password'] and len(attrs['new_password']) > 50:
+            # Likely encrypted password - use the encrypted password method
+            attrs['decrypted_new_password'] = PasswordCrypto.decrypt_password(attrs['new_password'])
+        else:
+            # Plain text password - only for testing/development
+            attrs['decrypted_new_password'] = attrs['new_password']
+
         # Validate password strength
         try:
-            validate_password(new_password)
+            validate_password(attrs['decrypted_new_password'])
         except ValidationError as e:
-            raise serializers.ValidationError(str(e))
+            raise serializers.ValidationError({"new_password": str(e)})
         
         return attrs
 

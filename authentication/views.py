@@ -15,7 +15,7 @@ from .serializers import (
     LogoutSerializer, UserInfoSerializer
 )
 from accounts.models import User, OTP, UserRoles, UserSession
-from utils.email_utils import send_verification_email, send_password_reset_email, send_welcome_email
+from utils.email_utils import send_verification_email, send_password_reset_email, send_welcome_email, send_password_reset_success_email
 from .utils import (
     DeviceTracker, LocationTracker, SessionManager, 
     AuthenticationTracker, OTPManager, get_client_ip
@@ -24,7 +24,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 from accounts.serializers import UserSerializer, OrganizationListSerializer
-from authentication.serializers import ResendVerificationSerializer
+from authentication.serializers import ResendVerificationSerializer, VerifyOTPSerializer
 
 User = get_user_model()
 
@@ -696,59 +696,79 @@ class RefreshTokenView(APIView):
             }
         }, status_code=status.HTTP_200_OK)
 
-class ForgotPasswordView(generics.GenericAPIView):
+class ForgotPasswordView(APIView):
     """Forgot password endpoint"""
-    serializer_class = ForgotPasswordSerializer
     permission_classes = [permissions.AllowAny]
     
     def post(self, request):
         try:
-            serializer = self.get_serializer(data=request.data)
+            serializer = ForgotPasswordSerializer(data=request.data)
             serializer.is_valid(raise_exception=True)
             
-            user = serializer.user
+            user = serializer.validated_data['user']
             
             # Create password reset token
-            expires_at = timezone.now() + timedelta(minutes=2)
-            otp = OTP.objects.create(
+            expiry_minutes = 2
+            otp_code, otp_record = OTPManager.create_otp(
                 user=user,
-                type=OTP.Type.PASSWORD_RESET,
-                expires_at=expires_at,
-                otp=otp
+                otp_type='password_reset',
+                sent_to=user.email,
+                expiry_minutes=expiry_minutes
             )
+
+            # Send password reset email
+            email_sent = send_password_reset_email(user, otp_code, expiry_minutes=expiry_minutes)
+            if not email_sent:
+                return APIResponseBuilder.error(message="Failed to send password reset email. Please try again later.", errors=serializer.errors, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
             
-            return APIResponseBuilder.success(message="Password reset OTP sent successfully")
+            return APIResponseBuilder.success(message="Password reset OTP sent successfully", data={
+                'otp_type': 'password_reset',
+                'expires_in_minutes': expiry_minutes,
+                'sent_to': user.email,
+                'email_sent': email_sent
+            })
         except Exception as e:
-            return APIResponseBuilder.error(message="Password reset email sent successfully", errors=serializer.errors)
+            logger.error(f"Error during password reset for : {str(e)}")
+            return APIResponseBuilder.error(message="Something went wrong. Please try again later. If the problem persists, please contact support.", errors=serializer.errors, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
     
         
 
 
 class ResetPasswordView(APIView):
     """Reset password endpoint"""
-    serializer_class = ResetPasswordSerializer
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         try:
-            serializer = self.get_serializer(data=request.data)
+            serializer = ResetPasswordSerializer(data=request.data, context={'request': request})
             serializer.is_valid(raise_exception=True)
 
             user = serializer.validated_data['user']
-            token_obj = serializer.validated_data['token_obj']
+            otp_record = serializer.validated_data['otp_record']
 
             new_password = serializer.validated_data['decrypted_new_password']
             
             # Update password
             user.set_password(new_password)
             user.save()
+
+            # logout all other sessions
+            sessions = UserSession.objects.filter(user=user, is_active=True)
+            for session in sessions:
+                session.end_session()
             
             # Mark token as used
-            token_obj.is_used = True
-            token_obj.save()
+            otp_record.is_used = True
+            otp_record.save()
+
+            # send password reset success email
+            email_sent = send_password_reset_success_email(user)
+            if not email_sent:
+                logger.warning(f"Failed to send password reset success email to {user.email}")
         
-            return APIResponseBuilder.success(message="Password reset successful")
+            return APIResponseBuilder.success(message="Password reset successfully. Please login with your new password.")
         except Exception as e:
+            print(f"Error during password reset: {str(e)}")
             return APIResponseBuilder.error(message="Password reset failed", errors=serializer.errors)
     
 
@@ -861,3 +881,112 @@ class UserInfoView(APIView):
             message="User information retrieved successfully",
             data=serializer.data
         )
+    
+
+## Verify any OTP
+
+class VerifyOTPView(APIView):
+    """Verify any OTP"""
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        try:
+            serializer = VerifyOTPSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+
+            user = serializer.validated_data['user']
+            otp_record = serializer.validated_data['otp_record']
+            otp_type = serializer.validated_data['otp_type']
+
+            # Prepare base response data
+            response_data = {
+                'user': {
+                    'uuid': user.uuid,
+                    'email': user.email,
+                    'first_name': user.first_name,
+                    'last_name': user.last_name,
+                    'is_email_verified': user.is_email_verified
+                },
+                'otp_verified': True,
+                'otp_type': otp_type,
+                'verified_at': timezone.now()
+            }
+
+            # Handle different OTP types with specific actions
+            if otp_type == 'password_reset':
+                response_data['next_step'] = 'password_reset'
+                response_data['message'] = 'OTP verified successfully. You can now reset your password.'
+                
+                return APIResponseBuilder.success(
+                    message="OTP verified successfully. You can now reset your password.",
+                    data=response_data
+                )
+
+            elif otp_type == 'email_verification':
+                # Mark email as verified
+                if not user.is_email_verified:
+                    user.is_email_verified = True
+                    user.save()
+                    
+                    # Send welcome email
+                    try:
+                        welcome_sent = send_welcome_email(user)
+                        response_data['welcome_email_sent'] = welcome_sent
+                    except Exception as e:
+                        logger.warning(f"Failed to send welcome email to {user.email}: {str(e)}")
+                        response_data['welcome_email_sent'] = False
+                else:
+                    response_data['already_verified'] = True
+
+                response_data['user']['is_email_verified'] = user.is_email_verified
+                
+                return APIResponseBuilder.success(
+                    message="Email verified successfully! Welcome to CliniDent.",
+                    data=response_data
+                )
+
+            elif otp_type == 'two_factor':
+                response_data['next_step'] = 'complete_login'
+                response_data['message'] = 'Two-factor authentication successful.'
+                
+                return APIResponseBuilder.success(
+                    message="Two-factor authentication successful.",
+                    data=response_data
+                )
+
+            elif otp_type == 'phone_verification':
+                response_data['next_step'] = 'phone_verified'
+                response_data['message'] = 'Phone number verified successfully.'
+                
+                return APIResponseBuilder.success(
+                    message="Phone number verified successfully.",
+                    data=response_data
+                )
+
+            elif otp_type == 'organization_invite':
+                response_data['next_step'] = 'organization_join'
+                response_data['message'] = 'Organization invitation verified successfully.'
+                
+                # Include organization context if available
+                if otp_record.context_data and 'organization_id' in otp_record.context_data:
+                    response_data['organization_id'] = otp_record.context_data['organization_id']
+                
+                return APIResponseBuilder.success(
+                    message="Organization invitation verified successfully.",
+                    data=response_data
+                )
+
+            else:
+                # Generic success for any other OTP types
+                return APIResponseBuilder.success(
+                    message="OTP verified successfully.",
+                    data=response_data
+                )
+
+        except Exception as e:
+            logger.error(f"Error verifying OTP: {str(e)}")
+            return APIResponseBuilder.error(
+                message="Something went wrong. Please try again later. If the problem persists, please contact support.",
+                errors={'general': [str(e)]},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
