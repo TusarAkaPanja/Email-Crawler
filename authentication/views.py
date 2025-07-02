@@ -105,26 +105,23 @@ class CustomTokenObtainPairView(APIView):
                     authenticated_user, device, request
                 )
                 
-                # Check device restrictions (single-device login)
-                device_check = DeviceTracker.check_device_restrictions(authenticated_user, device)
-                if not device_check['allowed']:
+                # Check device restrictions (2 device limit)
+                active_sessions_count = UserSession.objects.filter(
+                    user=authenticated_user,
+                    is_active=True,
+                    expires_at__gt=timezone.now()
+                ).exclude(device=device).count()
+                
+                # If user already has 2 active sessions, reject the login
+                if active_sessions_count >= 2:
                     AuthenticationTracker.log_login_attempt(
-                        authenticated_user, email, request, False, 'multiple_device_login'
+                        authenticated_user, email, request, False, 'concurrent_device_limit'
                     )
                     
-                    # Get active session info
-                    active_sessions = UserSession.objects.filter(
-                        user=authenticated_user,
-                        is_active=True,
-                        expires_at__gt=timezone.now()
-                    ).exclude(device=device)
-                    
-                    if active_sessions.exists():
-                        active_session = active_sessions.first()
-                        return APIResponseBuilder.error(
-                            message="You are already logged in from another device",
-                            status_code=status.HTTP_409_CONFLICT
-                        )
+                    return APIResponseBuilder.error(
+                        message="Maximum concurrent login limit exceeded. You can only be logged in from 2 devices at the same time.",
+                        status_code=status.HTTP_409_CONFLICT
+                    )
                 
                 # # Check location restrictions
                 # location_check = LocationTracker.check_location_restrictions(authenticated_user, location)
@@ -519,6 +516,8 @@ class UserSessionsView(APIView):
             ).select_related('device', 'location')
             
             sessions_data = []
+            current_device_id = DeviceTracker.generate_device_fingerprint(request)
+            
             for session in sessions:
                 sessions_data.append({
                     'id': session.id,
@@ -527,6 +526,7 @@ class UserSessionsView(APIView):
                         'type': session.device.device_type,
                         'browser': session.device.browser_name,
                         'os': session.device.operating_system,
+                        'is_current': session.device.device_id == current_device_id
                     },
                     'location': {
                         'city': session.location.city,
@@ -536,11 +536,15 @@ class UserSessionsView(APIView):
                     'login_at': session.login_at,
                     'last_activity_at': session.last_activity_at,
                     'expires_at': session.expires_at,
-                    'is_current': session.device.device_id == DeviceTracker.generate_device_fingerprint(request)
                 })
             
             return APIResponseBuilder.success(
-                data={'sessions': sessions_data}    
+                data={
+                    'sessions': sessions_data,
+                    'max_concurrent_devices': 2,
+                    'current_active_sessions': len(sessions_data)
+                },
+                message="Sessions retrieved successfully"
             )
         
         except Exception as e:
@@ -549,7 +553,6 @@ class UserSessionsView(APIView):
                 errors={'error': str(e)},
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-
 
 
 class EndSessionView(APIView):

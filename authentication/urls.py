@@ -25,8 +25,8 @@ urlpatterns = [
     # path('verify-location-otp/', views.VerifyLocationOTPView.as_view(), name='verify_location_otp'), # verify location otp
     
     # Session Management
-    path('sessions/', views.UserSessionsView.as_view(), name='user_sessions'), # get user sessions
-    path('sessions/end/', views.EndSessionView.as_view(), name='end_session'), # end session
+    path('sessions/', views.UserSessionsView.as_view(), name='user_sessions'),
+    path('end-session/', views.EndSessionView.as_view(), name='end_session'),
     
     # User Info
     path('user-info/', views.UserInfoView.as_view(), name='user_info'), # get user info and organization info

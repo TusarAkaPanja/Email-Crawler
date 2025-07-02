@@ -129,29 +129,26 @@ class DeviceTracker:
         return device, created
     
     @staticmethod
-    def check_device_restrictions(user, device) -> Dict[str, any]:
+    def check_device_restrictions(user, device):
         """
-        Check if the device is allowed to login based on single-device restrictions
+        Check if device login is allowed (max 2 devices)
         """
-        if not getattr(settings, 'DEVICE_TRACKING', {}).get('ENABLE_SINGLE_DEVICE_LOGIN', True):
-            return {'allowed': True}
-        
-        # Check for active sessions on other devices
-        active_sessions = UserSession.objects.filter(
+        # Count active sessions excluding current device
+        active_sessions_count = UserSession.objects.filter(
             user=user,
             is_active=True,
             expires_at__gt=timezone.now()
-        ).exclude(device=device)
+        ).exclude(device=device).count()
         
-        if active_sessions.exists():
-            return {
-                'allowed': False,
-                'reason': 'multiple_device_login',
-                'message': 'User is already logged in from another device',
-                'active_sessions': active_sessions.count()
-            }
+        # Allow if under 2 device limit
+        if active_sessions_count < 2:
+            return {'allowed': True}
         
-        return {'allowed': True}
+        return {
+            'allowed': False,
+            'reason': 'concurrent_device_limit',
+            'message': 'Maximum concurrent login limit exceeded. You can only be logged in from 2 devices at the same time.'
+        }
 
 
 class LocationTracker:
@@ -278,17 +275,20 @@ class LocationTracker:
 
 class SessionManager:
     """
-    Utility class for managing user sessions
+    Utility class for managing user sessions (max 2 devices)
     """
     
     @staticmethod
     def create_session(user, device, location, jwt_token_id: str) -> UserSession:
         """
-        Create a new user session
+        Create a new user session (automatically handles 2 device limit)
         """
         session_key = secrets.token_urlsafe(32)
         session_duration = getattr(settings, 'SESSION_MANAGEMENT', {}).get('SESSION_DURATION_DAYS', 30)
         expires_at = timezone.now() + timedelta(days=session_duration)
+        
+        # Automatically remove oldest session if we already have 2
+        SessionManager._enforce_concurrent_device_limits(user, device)
         
         session = UserSession.objects.create(
             user=user,
@@ -303,9 +303,26 @@ class SessionManager:
         return session
     
     @staticmethod
+    def _enforce_concurrent_device_limits(user, current_device):
+        """
+        Enforce 2 device limit by removing oldest session when exceeded
+        """
+        # Get current active sessions (excluding current device if it exists)
+        active_sessions = UserSession.objects.filter(
+            user=user,
+            is_active=True,
+            expires_at__gt=timezone.now()
+        ).exclude(device=current_device).order_by('last_activity_at')
+        
+        # If we have 2 or more sessions, remove the oldest one to make room
+        if active_sessions.count() >= 2:
+            oldest_session = active_sessions.first()
+            oldest_session.end_session()
+    
+    @staticmethod
     def end_other_sessions(user, current_session_id: str = None):
         """
-        End all other active sessions for the user (for single-device login)
+        End all other active sessions for the user
         """
         sessions_to_end = UserSession.objects.filter(
             user=user,

@@ -14,7 +14,7 @@ SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-change-this-in-production'
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'False').lower() == 'true'
 
-ALLOWED_HOSTS = ['localhost', '127.0.0.1', '*']
+ALLOWED_HOSTS = ['*']
 
 # Application definition
 DJANGO_APPS = [
@@ -155,14 +155,14 @@ SIMPLE_JWT = {
     'USER_ID_CLAIM': 'user_id',
     'AUTH_TOKEN_CLASSES': ('rest_framework_simplejwt.tokens.AccessToken',),
     'TOKEN_TYPE_CLAIM': 'token_type',
-    
     # Custom claims for device and session tracking
     'USER_AUTHENTICATION_RULE': 'authentication.utils.custom_user_authentication_rule',
 }
 
 # Device and Location Tracking Settings
 DEVICE_TRACKING = {
-    'ENABLE_SINGLE_DEVICE_LOGIN': True,
+    'ENABLE_SINGLE_DEVICE_LOGIN': False,  # Allow multiple devices
+    'MAX_CONCURRENT_DEVICES': 2,  # Fixed at 2 devices
     'DEVICE_TRUST_DURATION_DAYS': 30,
     'MAX_FAILED_LOGIN_ATTEMPTS': 5,
     'ACCOUNT_LOCK_DURATION_MINUTES': 30,
@@ -179,7 +179,7 @@ GEOLOCATION_API = {
 }
 
 # Encryption settings for password security
-AES_CRYPTO_KEY = os.getenv('AES_CRYPTO_KEY', 'AWDJKHQIBDHBQHBDHJkhkhKBbbJHBHJBJHDWB2080311DANMWNDJNAWJN2')  # Your encryption key
+AES_CRYPTO_KEY = os.getenv('AES_CRYPTO_KEY', 'AWDJKHQIBDHBQHBDHJkhkhKBbbJHBHJBJHDWB2080311DANMWNDJNAWJN2')
 
 # SSO Configuration (for future implementation)
 SSO_PROVIDERS = {
@@ -207,14 +207,16 @@ SESSION_MANAGEMENT = {
     'SESSION_DURATION_DAYS': 30,
     'EXTEND_SESSION_ON_ACTIVITY': True,
     'TRACK_SESSION_ACTIVITY': True,
-    'MAX_CONCURRENT_SESSIONS': 1,  # Single device login
+    'MAX_CONCURRENT_SESSIONS': 2, 
 }
 
 # CORS settings
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-]
+# CORS_ALLOWED_ORIGINS = [
+#     "http://localhost:3000",
+#     "http://127.0.0.1:3000",
+# ]
+
+CORS_ALLOW_ALL_ORIGINS = True
 
 CORS_ALLOW_CREDENTIALS = True
 
