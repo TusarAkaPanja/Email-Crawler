@@ -93,7 +93,8 @@ class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=True)
     first_name = serializers.CharField(required=True, max_length=30)
     last_name = serializers.CharField(required=True, max_length=30)
-    middle_name = serializers.CharField(required=False, max_length=30)
+    # optional middle name
+    middle_name = serializers.CharField(required=False, max_length=30, allow_blank=True)
     
     class Meta:
         model = User
@@ -112,17 +113,29 @@ class RegisterSerializer(serializers.ModelSerializer):
         Decrypt and validate password
         """
         try:
-            # Decrypt password from frontend
+            # First, try to decrypt (for encrypted passwords from frontend)
             decrypted_password = PasswordCrypto.decrypt_password(value)
             
             # Validate password strength
             validate_password(decrypted_password)
             
             return value  # Return encrypted password for storage processing
-        except Exception as e:
-            raise serializers.ValidationError(
-                'Invalid password format or weak password.'
-            )
+        except Exception:
+            # If decryption fails, treat as plain text password (for testing/development)
+            # Check if it looks like a plain text password (not base64 encoded)
+            if ':' not in value and len(value) < 100:
+                # Likely plain text password - validate strength
+                try:
+                    validate_password(value)
+                    return value  # Return plain password for processing
+                except ValidationError:
+                    raise serializers.ValidationError(
+                        'Password does not meet strength requirements.'
+                    )
+            else:
+                raise serializers.ValidationError(
+                    'Invalid password format or weak password.'
+                )
     
     def create(self, validated_data):
         # Get or create practice_manager role
@@ -134,15 +147,30 @@ class RegisterSerializer(serializers.ModelSerializer):
             }
         )
         
-        # Use the new method for encrypted password
-        user = User.objects.create_user_with_encrypted_password(
-            email=validated_data['email'],
-            encrypted_password=validated_data['password'],
-            first_name=validated_data['first_name'],
-            middle_name=validated_data.get('middle_name', ''),
-            last_name=validated_data['last_name'],
-            role=practice_manager_role
-        )
+        password = validated_data['password']
+        
+        # Check if password is encrypted or plain text
+        if ':' in password and len(password) > 50:
+            # Likely encrypted password - use the encrypted password method
+            user = User.objects.create_user_with_encrypted_password(
+                email=validated_data['email'],
+                encrypted_password=password,
+                first_name=validated_data['first_name'],
+                middle_name=validated_data.get('middle_name', ''),
+                last_name=validated_data['last_name'],
+                role=practice_manager_role
+            )
+        else:
+            # Plain text password - use standard create_user method
+            user = User.objects.create_user(
+                email=validated_data['email'],
+                password=password,
+                first_name=validated_data['first_name'],
+                middle_name=validated_data.get('middle_name', ''),
+                last_name=validated_data['last_name'],
+                role=practice_manager_role
+            )
+        
         return user
 
 
@@ -233,7 +261,32 @@ class EmailVerificationSerializer(serializers.Serializer):
     Serializer for email verification
     """
     email = serializers.EmailField(required=True)
-    otp = serializers.CharField(required=True, max_length=6)
+    otp = serializers.CharField(required=True, max_length=6, min_length=6)
+    
+    def validate(self, attrs):
+        email = attrs.get('email')
+        otp_code = attrs.get('otp')
+        
+        # Check if user exists
+        try:
+            user = User.objects.get(email=email, is_active=True)
+        except User.DoesNotExist:
+            raise serializers.ValidationError({"email": "User with this email does not exist."})
+        
+        # Check if email is already verified
+        if user.is_email_verified:
+            raise serializers.ValidationError({"email": "Email is already verified."})
+        
+        # Verify OTP
+        from .utils import OTPManager
+        is_valid, message = OTPManager.verify_otp(user, otp_code, 'email_verification')
+        
+        if not is_valid:
+            raise serializers.ValidationError({"otp": message})
+        
+        # Store user and validated data for the view
+        attrs['user'] = user
+        return attrs
 
 
 class ResendVerificationSerializer(serializers.Serializer):
@@ -243,12 +296,18 @@ class ResendVerificationSerializer(serializers.Serializer):
     email = serializers.EmailField(required=True)
 
     def validate_email(self, value):
-        user = User.objects.filter(email=value).first()
+        user = User.objects.filter(email=value, is_active=True).first()
         if not user:
             raise serializers.ValidationError("User with this email does not exist.")
         if user.is_email_verified:
             raise serializers.ValidationError("Email is already verified.")
         return value
+    
+    def validate(self, attrs):
+        email = attrs.get('email')
+        user = User.objects.get(email=email, is_active=True)
+        attrs['user'] = user
+        return attrs
 
 
 class LogoutSerializer(serializers.Serializer):

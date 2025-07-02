@@ -220,14 +220,26 @@ CORS_ALLOW_ALL_ORIGINS = True
 
 CORS_ALLOW_CREDENTIALS = True
 
-# Email Configuration
-EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
-EMAIL_HOST = os.getenv('EMAIL_HOST', 'localhost')
-EMAIL_PORT = int(os.getenv('EMAIL_PORT', 587))
-EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True').lower() == 'true'
-EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
-EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
-DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@core-services.com')
+# Email Configuration for Office365
+EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+EMAIL_HOST = 'smtp.office365.com'
+EMAIL_PORT = 587
+EMAIL_HOST_USER = os.getenv('EMAIL_USER', 'tool.admin@baseel.com')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_PASSWORD', 'amCuJ&se6)QwLG^M123')
+EMAIL_USE_TLS = True
+EMAIL_USE_SSL = False
+EMAIL_TIMEOUT = 60
+EMAIL_USE_LOCALTIME = False
+
+# From email address
+DEFAULT_FROM_EMAIL = os.getenv('EMAIL_FROM', 'tool.admin@baseel.com')
+SERVER_EMAIL = DEFAULT_FROM_EMAIL
+
+# Email Settings for Development
+if DEBUG:
+    # Use console backend for development if EMAIL_BACKEND environment variable is set to console
+    if os.getenv('EMAIL_BACKEND') == 'django.core.mail.backends.console.EmailBackend':
+        EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 
 # Cache Configuration (Redis can still be used for caching if needed)
 # CACHES = {
@@ -251,6 +263,7 @@ ROLE_EXEMPT_URLS = [
     'api/auth/reset-password/',
     'api/auth/refresh/',
     'api/auth/verify-email/',
+    'api/auth/resend-verification/',
     'api/docs/',
     'api/schema/',
 ] 

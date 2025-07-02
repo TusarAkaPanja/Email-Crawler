@@ -15,12 +15,16 @@ from .serializers import (
     LogoutSerializer, UserInfoSerializer
 )
 from accounts.models import User, OTP, UserRoles, UserSession
-from utils.email_utils import send_verification_email, send_password_reset_email
+from utils.email_utils import send_verification_email, send_password_reset_email, send_welcome_email
 from .utils import (
     DeviceTracker, LocationTracker, SessionManager, 
     AuthenticationTracker, OTPManager, get_client_ip
 )
+import logging
+
+logger = logging.getLogger(__name__)
 from accounts.serializers import UserSerializer, OrganizationListSerializer
+from authentication.serializers import ResendVerificationSerializer
 
 User = get_user_model()
 
@@ -618,31 +622,60 @@ class LoginView(APIView):
 
 class RegisterView(APIView):
     """User registration endpoint"""
-    serializer_class = RegisterSerializer
     permission_classes = [permissions.AllowAny]
     
     def post(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
+        serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         
         user = serializer.save()
         
-        # Send verification email (function to be implemented in utils)
-        # send_verification_email(user)
-        
-        return APIResponseBuilder.success(
-            message='Registration successful. Please check your email for verification.',
-            data={
-                'user': {
-                'uid': user.uid,
-                'email': user.email,
-                'first_name': user.first_name,
-                'last_name': user.last_name,
-                'role': user.role
-            },
-            },
-            status_code=status.HTTP_201_CREATED
-        )
+        try:
+            # Generate and send email verification OTP
+            otp_code, otp_record = OTPManager.create_otp(
+                user=user,
+                otp_type='email_verification',
+                sent_to=user.email,
+                expiry_minutes=10
+            )
+            # print(f"OTP Code: {otp_code} only for testing")
+            # Send verification email with OTP
+            email_sent = send_verification_email(user, otp_code, expiry_minutes=10)
+            
+            if not email_sent:
+                # remove otp record
+                otp_record.delete()
+                # roll back the user creation
+                user.delete()
+                # If email sending fails, still return success but log the error
+                raise Exception(f"Failed to send verification email to {user.email}")
+            
+            return APIResponseBuilder.success(
+                message='Registration successful! Please check your email for a verification code.',
+                data={
+                    'user': {
+                        'uid': user.uuid,
+                        'email': user.email,
+                        'first_name': user.first_name,
+                        'last_name': user.last_name,
+                        'role': user.role.name if user.role else None,
+                        'is_email_verified': user.is_email_verified
+                    },
+                    'verification_info': {
+                        'email_sent': email_sent,
+                        'expires_in_minutes': 10
+                    }
+                },
+                status_code=status.HTTP_201_CREATED
+            )
+            
+        except Exception as e:
+            logger.error(f"Error during registration for {user.email}: {str(e)}")
+            return APIResponseBuilder.error(
+                errors={'error': str(e)},
+                message="Registration completed but there was an issue sending the verification email. Please use the resend verification option.",
+                status_code=status.HTTP_201_CREATED  # User was created successfully
+            )
         
     
 class RefreshTokenView(APIView):
@@ -721,68 +754,96 @@ class ResetPasswordView(APIView):
 
 class EmailVerificationView(APIView):
     """Email verification endpoint"""
-    serializer_class = EmailVerificationSerializer
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         try:
-            serializer = self.get_serializer(data=request.data)
+            serializer = EmailVerificationSerializer(data=request.data)
             serializer.is_valid(raise_exception=True)
 
-            token_obj = serializer.token_obj
-            user = token_obj.user
+            user = serializer.validated_data['user']
             
             # Mark email as verified
             user.is_email_verified = True
             user.save()
             
-            # Mark token as used
-            token_obj.is_used = True
-            token_obj.save()
+            # Send welcome email
+            try:
+                welcome_sent = send_welcome_email(user)
+                if not welcome_sent:
+                    logger.warning(f"Failed to send welcome email to {user.email}")
+            except Exception as e:
+                logger.error(f"Error sending welcome email to {user.email}: {str(e)}")
             
-            return APIResponseBuilder.success(message="Email verified successfully")
+            return APIResponseBuilder.success(
+                message="Email verified successfully! Welcome to CliniDent.",
+                data={
+                    'user': {
+                        'uid': user.uuid,
+                        'email': user.email,
+                        'first_name': user.first_name,
+                        'middle_name': user.middle_name,
+                        'last_name': user.last_name,
+                        'role': user.role.name if user.role else None,
+                        'is_email_verified': user.is_email_verified
+                    },
+                    'welcome_email_sent': locals().get('welcome_sent', False)
+                }
+            )
+            
         except Exception as e:
-            return APIResponseBuilder.error(message="Email verification failed", errors=serializer.errors)
+            logger.error(f"Email verification error: {str(e)}")
+            return APIResponseBuilder.error(
+                message="Email verification failed",
+                errors={'general': [str(e)]},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
 
 
 class ResendVerificationView(APIView):
     """Resend email verification"""
-    serializer_class = EmailVerificationSerializer
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         try:
-            serializer = self.get_serializer(data=request.data)
+            serializer = ResendVerificationSerializer(data=request.data)
             serializer.is_valid(raise_exception=True)
 
-            email = request.data.get('email')
-            if not email:
-                return APIResponseBuilder.error(message="Email is required", status_code=status.HTTP_400_BAD_REQUEST)
+            user = serializer.validated_data['user']
             
-            try:
-                user = User.objects.get(email=email, is_active=True)
-            except User.DoesNotExist:
-                return APIResponseBuilder.error(message="User not found", status_code=status.HTTP_404_NOT_FOUND)
-            
-            if user.is_email_verified:
-                return APIResponseBuilder.error(message="Email is already verified", status_code=status.HTTP_200_OK)
-            
-            # Create new verification token
-            expires_at = timezone.now() + timedelta(days=1)
-            otp = OTPManager.generate_otp()
-            verification_otp = OTP.objects.create(
+            # Generate new OTP
+            otp_code, otp_record = OTPManager.create_otp(
                 user=user,
-                type=OTP.Type.EMAIL_VERIFICATION,
-                expires_at=expires_at,
-                otp=otp
-            )   
-            # Send verification email (function to be implemented in utils)
-            # send_verification_email(user, verification_token.token)
+                otp_type='email_verification',
+                sent_to=user.email,
+                expiry_minutes=10
+            )
             
-            return APIResponseBuilder.success(message="Verification email sent successfully")
+            # Send verification email with new OTP
+            email_sent = send_verification_email(user, otp_code)
+            
+            if not email_sent:
+                return APIResponseBuilder.error(
+                    message="Failed to send verification email. Please try again later.",
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+            
+            return APIResponseBuilder.success(
+                message="Verification code sent successfully! Please check your email.",
+                data={
+                    'email_sent': email_sent,
+                    'expires_in_minutes': 10,
+                    'sent_to': user.email
+                }
+            )
         
         except Exception as e:
-            return APIResponseBuilder.error(message="An error occurred while sending verification email", errors=serializer.errors)
+            logger.error(f"Error resending verification email: {str(e)}")
+            return APIResponseBuilder.error(
+                message="An error occurred while sending verification email",
+                errors={'general': [str(e)]},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
         
 
 
