@@ -445,7 +445,7 @@ class UserDevice(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='devices')
     
     # Device information
-    device_id = models.CharField(max_length=255, unique=True)  # Unique device fingerprint
+    device_id = models.CharField(max_length=255)  # Device fingerprint (unique per user)
     device_name = models.CharField(max_length=255, blank=True)
     device_type = models.CharField(max_length=50, choices=[
         ('mobile', 'Mobile'),
