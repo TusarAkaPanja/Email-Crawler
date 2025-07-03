@@ -151,6 +151,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     # Password fields
     password = models.CharField(max_length=255)
     salt = models.CharField(max_length=255, null=True, blank=True)
+    is_system_generated_password = models.BooleanField(default=False)
     
     # Role - defaults to practice_manager
     role = models.ForeignKey(UserRoles, on_delete=models.PROTECT, related_name='users')
@@ -265,10 +266,21 @@ class User(AbstractBaseUser, PermissionsMixin):
         """
         Check password against stored hash and salt
         """
-        if not raw_password or not self.password or not self.salt:
+        # Basic validation
+        if not raw_password:
+            return False
+            
+        if not self.password:
+            return False
+            
+        if not self.salt:
             return False
         
-        return PasswordCrypto.verify_password(raw_password, self.password, self.salt)
+        # Verify password
+        try:
+            return PasswordCrypto.verify_password(raw_password, self.password, self.salt)
+        except Exception:
+            return False
     
     def set_encrypted_password(self, encrypted_password):
         """

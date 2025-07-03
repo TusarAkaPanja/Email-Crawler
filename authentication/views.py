@@ -98,8 +98,14 @@ class CustomTokenObtainPairView(APIView):
                     AuthenticationTracker.log_login_attempt(
                         authenticated_user, email, request, False, 'email_not_verified'
                     )
+                    # send verification email
+                    # generate otp
+                    otp_code, otp_record = OTPManager.create_otp(authenticated_user, 'email_verification', authenticated_user.email)
+                    # send otp to user's email for verification
+                    send_verification_email(authenticated_user, otp_code)
                     return APIResponseBuilder.error(
                         message="Please verify your email address before logging in",
+                        errors={'is_email_verified': authenticated_user.is_email_verified},
                         status_code=status.HTTP_403_FORBIDDEN
                     )
                 

@@ -5,6 +5,8 @@ from rest_framework.response import Response
 from django.contrib.auth import authenticate
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from datetime import timedelta
+from django.db.models import Count, Case, When, Q
 from utils.api_response import APIResponseBuilder
 from utils.organization_utils import get_organization_for_user
 from .models import User, UserRoles, Organization, OrganizationMember
@@ -16,7 +18,9 @@ from .serializers import (
     UpdateMemberRoleSerializer, CreateDentistSerializer
 )
 from authentication.permissions import HasRoles, IsPracticeManagerOrAdmin, IsSuperAdmin
-
+from utils.email_utils import send_verification_email, send_password_to_user, send_password_reset_success_email
+from authentication.utils import OTPManager, SessionManager
+from django.db import transaction
 
 class UserListView(APIView):
     """List all users - Practice Manager and Super Admin only"""
@@ -28,21 +32,99 @@ class UserListView(APIView):
         try:
             """Filter users based on role permissions"""
             user = request.user
-            
+            superadmin_role = UserRoles.objects.get(name=UserRoles.SUPERADMIN)
             # Superadmins can see all users
             if user.role.name == UserRoles.SUPERADMIN:
-                return APIResponseBuilder.success(
-                    data=User.objects.all()
+                # Single aggregated query to get all counts
+                last_month_date = timezone.now() - timedelta(days=30)
+                
+                # Get all statistics in a single query using aggregation
+                stats = User.objects.exclude(role=superadmin_role).aggregate(
+                    total_count=Count('id'),
+                    total_count_increased_last_month=Count(
+                        Case(
+                            When(created_at__gte=last_month_date, then=1),
+                            default=0
+                        )
+                    ),
+                    total_active_users=Count(
+                        Case(
+                            When(is_active=True, then=1),
+                            default=0
+                        )
+                    ),
+                    total_active_users_increased_last_month=Count(
+                        Case(
+                            When(
+                                Q(is_active=True) & Q(created_at__gte=last_month_date),
+                                then=1
+                            ),
+                            default=0
+                        )
+                    )
                 )
+                
+                # Get all users with their organization details other than superadmin
+                users_queryset = User.objects.exclude(role=superadmin_role).select_related('role')
+                serializer = UserSerializer(users_queryset, many=True)
+                
+                return APIResponseBuilder.success(
+                    message="Users fetched successfully",
+                    data={
+                        'users': serializer.data,
+                        'total_count': stats['total_count'],
+                        'total_count_increased_last_month': stats['total_count_increased_last_month'],
+                        'total_active_users': stats['total_active_users'],
+                        'total_active_users_increased_last_month': stats['total_active_users_increased_last_month']
+                    }
+                )
+            
             
             # Practice managers can see users in their organizations
             if user.role.name == UserRoles.PRACTICE_MANAGER:
+                last_month_date = timezone.now() - timedelta(days=30)
+                stats = User.objects.filter(
+                    organization_memberships__organization__in=user.get_organizations(),
+                    organization_memberships__is_active=True
+                ).aggregate(
+                    total_count=Count('id'),
+                    total_count_increased_last_month=Count(
+                        Case(
+                            When(created_at__gte=last_month_date, then=1),
+                            default=0
+                        )
+                    ),
+                    total_active_users=Count(
+                        Case(
+                            When(is_active=True, then=1),
+                            default=0
+                        )
+                    ),
+                    total_active_users_increased_last_month=Count(
+                        Case(
+                            When(
+                                Q(is_active=True) & Q(created_at__gte=last_month_date),
+                                then=1
+                            ),
+                            default=0
+                        )
+                    )
+                )
                 user_organizations = user.get_organizations()
-                return APIResponseBuilder.success(
-                    data=User.objects.filter(
+                users_queryset = User.objects.filter(
                     organization_memberships__organization__in=user_organizations,
                     organization_memberships__is_active=True
-                    ).distinct()
+                ).distinct().select_related('role').prefetch_related('organization_memberships__organization')
+                serializer = UserSerializer(users_queryset, many=True)
+                return APIResponseBuilder.success(
+                    message="Users fetched successfully",
+                    data={
+                        'users': serializer.data,
+                        'total_count': stats['total_count'],
+                        'total_count_increased_last_month': stats['total_count_increased_last_month'],
+                        'total_active_users': stats['total_active_users'],
+                        'total_active_users_increased_last_month': stats['total_active_users_increased_last_month']
+                    }
                 )
             
             return APIResponseBuilder.error(
@@ -55,32 +137,45 @@ class UserListView(APIView):
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
-
+"""Create a new user with any organization or with organization , if practice_manager create user it must be in their organization. Also generate a random password and send it to the user's email"""
 class UserCreateView(APIView):
-        """Create a new user - Admin and Manager only"""
-        serializer_class = UserCreateSerializer
-        permission_classes = [permissions.IsAuthenticated, HasRoles]
-        required_roles = ['practice_manager', 'superadmin']
-        
-        def post(self, request):
-            try:
-                serializer = self.serializer_class(data=request.data)
-                if serializer.is_valid():
-                    serializer.save()
-                    return APIResponseBuilder.success(
-                        data=serializer.data,
-                        message="User created successfully"
-                    )
+    """Create a new user - Admin and Manager only"""
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin']
+    
+    @transaction.atomic
+    def post(self, request):
+        try:
+            user = request.user
+            data = request.data.copy()  # Make a copy to avoid modifying original request data
+
+            serializer = UserCreateSerializer(data=data, context={'request': request})
+            if serializer.is_valid():
+                user_instance = serializer.save()
+                password = serializer.get_generated_password()
+                
+                # send password to user's email
+                send_password_to_user(user_instance, password)
+                # generate otp
+                otp_code, otp_record = OTPManager.create_otp(user_instance, 'email_verification', user_instance.email)
+                # send otp to user's email for verification
+                send_verification_email(user_instance, otp_code)
+                return APIResponseBuilder.success(
+                    data=serializer.data,
+                    message="User created successfully"
+                )
+            else:
                 return APIResponseBuilder.error(
-                    message="Invalid data",
+                    message="Invalid data provided.",
                     errors=serializer.errors,
                     status_code=status.HTTP_400_BAD_REQUEST
                 )
-            except Exception as e:
-                return APIResponseBuilder.error(
-                    message=str(e),
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-                )
+        except Exception as e:
+            # Transaction will automatically rollback due to @transaction.atomic decorator
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
 
 class UserDetailView(APIView):
@@ -89,26 +184,42 @@ class UserDetailView(APIView):
     permission_classes = [permissions.IsAuthenticated, HasRoles]
     required_roles = ['practice_manager', 'superadmin']
 
-    def get(self, request, uid):
+    def get(self, request, uuid):
         try:
             """Filter users based on role permissions"""
             user = request.user
             
             # Superadmins can access all users
             if user.role.name == UserRoles.SUPERADMIN:
+                user_instance = User.objects.get(uuid=uuid)
+                if not user_instance:
+                    return APIResponseBuilder.error(
+                        message="User not found",
+                        status_code=status.HTTP_404_NOT_FOUND
+                    )
+                serializer = self.serializer_class(user_instance)
                 return APIResponseBuilder.success(
-                    data=User.objects.get(uuid=uid)
+                    message="User fetched successfully",
+                    data=serializer.data
                 )
             
             # Practice managers can access users in their organizations
             if user.role.name == UserRoles.PRACTICE_MANAGER:
                 user_organizations = user.get_organizations()
-                return APIResponseBuilder.success(
-                    data=User.objects.filter(
+                user_instance = User.objects.filter(
                     organization_memberships__organization__in=user_organizations,
                     organization_memberships__is_active=True,
-                    uuid=uid
-                    ).first()
+                    uuid=uuid
+                ).first()
+                if not user_instance:
+                    return APIResponseBuilder.error(
+                        message="User not found",
+                        status_code=status.HTTP_404_NOT_FOUND
+                    )
+                serializer = self.serializer_class(user_instance)
+                return APIResponseBuilder.success(
+                    message="User fetched successfully",
+                    data=serializer.data
                 )
             return APIResponseBuilder.error(
                 message="You don't have permission to access this resource.",
@@ -160,14 +271,27 @@ class ChangePasswordView(APIView):
             
             if serializer.is_valid():
                 user = request.user
-                new_password = serializer.validated_data['decrypted_new_password']
+                new_password = serializer.validated_data['new_password']
                 
                 user.set_password(new_password)
+                user.is_system_generated_password = False
                 user.save()
-            
-            return APIResponseBuilder.success(
-                data={'message': 'Password changed successfully'}
-            )
+
+                # logout all devices
+                SessionManager.end_other_sessions(user)
+
+                # send password to user's email
+                send_password_reset_success_email(user)
+                
+                return APIResponseBuilder.success(
+                    message="Password changed successfully"
+                )
+            else:
+                return APIResponseBuilder.error(
+                    message="Invalid data",
+                    errors=serializer.errors,
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
         except Exception as e:
             return APIResponseBuilder.error(
                 message=str(e),

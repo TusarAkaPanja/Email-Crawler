@@ -1,8 +1,12 @@
 from django.contrib.auth.base_user import BaseUserManager
 from django.utils.translation import gettext_lazy as _
 from utils.crypto_utils import PasswordCrypto
+import random
+import string
 
-
+def generate_random_password():
+    """Generate a random password"""
+    return ''.join(random.choices(string.ascii_letters + string.digits, k=12))
 class UserManager(BaseUserManager):
     """
     Custom user model manager where email is the unique identifiers
@@ -42,6 +46,14 @@ class UserManager(BaseUserManager):
         
         user.save()
         return user
+    
+    def create_user_with_random_password(self, email, **extra_fields):
+        """
+        Create and save a User with a random password.
+        """
+        password = generate_random_password()
+        extra_fields['is_system_generated_password'] = True
+        return self.create_user(email, password, **extra_fields), password
     
     def create_superuser(self, email, password, **extra_fields):
         """

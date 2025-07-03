@@ -3,46 +3,134 @@ from django.contrib.auth.password_validation import validate_password
 from .models import User, UserRoles, Organization, OrganizationMember
 from django.utils import timezone
 from utils.crypto_utils import PasswordCrypto
+from django.core.exceptions import ValidationError
 
 
 class UserSerializer(serializers.ModelSerializer):
     """Serializer for User model"""
+    role = serializers.SerializerMethodField()
+    organization_details = serializers.SerializerMethodField()
+    def get_role(self, obj):
+        return {
+            'name': obj.role.name,
+            'display_name': obj.role.display_name,
+            'description': obj.role.description
+        }
+    
+    def get_organization_details(self, obj):
+        return obj.organization_memberships.filter(is_active=True).first()
     
     class Meta:
         model = User
-        fields = ['uuid', 'email', 'first_name', 'last_name', 'role', 
-                 'is_active', 'is_email_verified', 'created_at', 'updated_at']
-        read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified']
+        fields = ['uuid', 'email', 'first_name', 'last_name', 'role', 'organization_details',
+                 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password']
+        read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified', 'role', 'organization_details']
+
+"""Create a new user with any organization or with organization , if practice_manager create user it must be in their organization. Also generate a random password and send it to the user's email"""
+
 
 
 class UserCreateSerializer(serializers.ModelSerializer):
     """Serializer for creating new users"""
-    password = serializers.CharField(write_only=True)
+    email = serializers.EmailField(required=True)
+    first_name = serializers.CharField(required=True)
+    last_name = serializers.CharField(required=True)
+    role = serializers.CharField(required=True)
+    organization_uuid = serializers.UUIDField(required=False)
+    organization_name = serializers.CharField(required=False)
+    department = serializers.CharField(required=False)
+    job_title = serializers.CharField(required=False)
+    employee_id = serializers.CharField(required=False)
     
     class Meta:
         model = User
         fields = ['email', 'first_name', 'last_name', 'role', 
-                 'password']
+                 'organization_uuid', 'organization_name', 'department', 'job_title', 'employee_id']
+    
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.generated_password = None
+    
+    def validate_email(self, value):
+        """Check if email is unique"""
+        if User.objects.filter(email=value).exists():
+            raise serializers.ValidationError("User with this email already exists.")
+        return value
+    
+    def validate_role(self, value):
+        """Validate role assignment permissions"""
+        user = self.context['request'].user
+        
+        # Check if role exists
+        if not UserRoles.objects.filter(name=value).exists():
+            raise serializers.ValidationError("Invalid role specified.")
+        
+        # Practice managers can only create dentist and practice_manager roles
+        if user.role.name == UserRoles.PRACTICE_MANAGER:
+            allowed_roles = [UserRoles.DENTIST, UserRoles.PRACTICE_MANAGER]
+            if value not in allowed_roles:
+                raise serializers.ValidationError(
+                    "Practice managers can only create dentist and practice manager accounts."
+                )
+        
+        return value
     
     def validate(self, attrs):
-        # Decrypt passwords
-        try:
-            password = PasswordCrypto.decrypt_password(attrs['password'])
+        user = self.context['request'].user
+        
+        # Practice managers must have organization membership
+        if user.role.name == UserRoles.PRACTICE_MANAGER:
+            if not user.organization_memberships.filter(is_active=True).exists():
+                raise serializers.ValidationError("You are not a member of any organization.")
             
-            # Validate password strength
-            validate_password(password)
-            
-            attrs['decrypted_password'] = password
-        except Exception as e:
-            raise serializers.ValidationError("Invalid password format or weak password.")
+            # Organization UUID is required for practice managers
+            if not attrs.get('organization_uuid'):
+                raise serializers.ValidationError("Organization is required for practice managers.")
         
         return attrs
     
     def create(self, validated_data):
-        validated_data.pop('password')  # Remove encrypted password
-        decrypted_password = validated_data.pop('decrypted_password')
-        user = User.objects.create_user(password=decrypted_password, **validated_data)
+        # Get or create the role object
+        role_name = validated_data.pop('role')
+        role = UserRoles.objects.get(name=role_name)
+        
+        # Create user with random password
+        user, password = User.objects.create_user_with_random_password(
+            email=validated_data['email'],
+            first_name=validated_data['first_name'],
+            last_name=validated_data['last_name'],
+            role=role,
+            created_by=self.context['request'].user
+        )
+        
+        # Store password for later access
+        self.generated_password = password
+        
+        # Create organization membership if organization is provided
+        if validated_data.get('organization_uuid'):
+            try:
+                organization = Organization.objects.get(uuid=validated_data['organization_uuid'])
+                OrganizationMember.objects.create(
+                    user=user,
+                    organization=organization,
+                    department=validated_data.get('department', ''),
+                    job_title=validated_data.get('job_title', ''),
+                    employee_id=validated_data.get('employee_id', ''),
+                    status='active',
+                    is_primary=True,
+                    invited_by=self.context['request'].user,
+                    joined_at=timezone.now()
+                )
+            except Organization.DoesNotExist:
+                # Clean up the user if organization doesn't exist
+                user.delete()
+                raise serializers.ValidationError("Organization not found.")
+        
         return user
+    
+    def get_generated_password(self):
+        """Get the generated password after user creation"""
+        return self.generated_password
 
 
 class UserUpdateSerializer(serializers.ModelSerializer):
@@ -107,17 +195,39 @@ class UserProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['uuid', 'email', 'first_name', 'last_name', 'role', 
-                 'organization_details', 'is_active', 'is_email_verified', 'created_at', 'updated_at']
+                 'organization_details', 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password']
         read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified']
 
 
 class ChangePasswordSerializer(serializers.Serializer):
     """Serializer for changing password"""
-    old_password = serializers.CharField(required=True)
-    new_password = serializers.CharField(required=True, validators=[validate_password])
+    old_password = serializers.CharField(required=True, write_only=True)
+    new_password = serializers.CharField(required=True, write_only=True)
     
     def validate(self, attrs):
-        return attrs 
+        user = self.context['request'].user
+        
+        # Always validate old password first
+        if not user.check_password(attrs['old_password']):
+            raise serializers.ValidationError("Old password is incorrect.")
+        
+        # Handle new password validation
+        new_password = attrs['new_password']
+        
+        # Try to decrypt the new password (for encrypted passwords from frontend)
+        try:
+            decrypted_password = PasswordCrypto.decrypt_password(new_password)
+            # Validate password strength
+            validate_password(decrypted_password)
+        except Exception:
+            # If decryption fails, treat as plain text password
+            # Check if it's a plain text password (not encrypted)
+            if ":" not in new_password and len(new_password) < 100:
+                validate_password(new_password)
+            else:
+                raise serializers.ValidationError("Invalid password format or weak password.")
+        
+        return attrs
 
 
 class OrganizationSerializer(serializers.ModelSerializer):

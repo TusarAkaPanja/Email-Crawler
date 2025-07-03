@@ -196,3 +196,32 @@ def send_password_reset_success_email(user):
     except Exception as e:
         logger.error(f"Error sending password reset success email to {user.email}: {str(e)}")
         return False 
+    
+def send_password_to_user(user, password):
+    """
+    Send password to user's email
+    """
+    try:
+        context = {
+            'user': user,
+            'password': password
+        }
+        html_template = get_template('emails/password_to_user.html')
+        html_content = html_template.render(context)
+        text_content = strip_tags(html_content)
+        
+        email = EmailMultiAlternatives(
+            subject='Your Password - CliniDent',
+            body=text_content,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[user.email]
+        )
+        email.attach_alternative(html_content, "text/html")
+        email.send()
+        
+        logger.info(f"Password sent to {user.email}")
+        return True
+        
+    except Exception as e:
+        logger.error(f"Error sending password to {user.email}: {str(e)}")
+        return False    
