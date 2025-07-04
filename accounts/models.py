@@ -390,7 +390,13 @@ class OrganizationMember(models.Model):
     
     def can_delete_organization(self):
         """Check if this member can delete the organization"""
-        return self.user.role.name == UserRoles.SUPERADMIN
+        """if the role name is superadmin or if practice manager, then the user must be the primary member of the organization"""
+        if self.user.role.name == UserRoles.SUPERADMIN:
+            return True
+        elif self.user.role.name == UserRoles.PRACTICE_MANAGER:
+            return self.is_primary
+        else:
+            return False
 
 
 class UserDetails(models.Model):

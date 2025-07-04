@@ -18,7 +18,27 @@ class UserSerializer(serializers.ModelSerializer):
         }
     
     def get_organization_details(self, obj):
-        return obj.organization_memberships.filter(is_active=True).first()
+        """Get organization details for the user"""
+        # Superadmin users don't belong to specific organizations
+        if obj.role.name == 'superadmin':
+            return None
+            
+        organization_membership = obj.organization_memberships.filter(is_active=True).first()
+        if organization_membership:
+            return {
+                'uuid': str(organization_membership.organization.uuid),
+                'name': organization_membership.organization.name,
+                'organization_type': organization_membership.organization.organization_type,
+                'email': organization_membership.organization.email,
+                'phone': organization_membership.organization.phone,
+                'status': organization_membership.status,
+                'is_primary': organization_membership.is_primary,
+                'employee_id': organization_membership.employee_id,
+                'department': organization_membership.department,
+                'job_title': organization_membership.job_title,
+                'joined_at': organization_membership.joined_at,
+            }
+        return None
     
     class Meta:
         model = User
@@ -228,50 +248,229 @@ class ChangePasswordSerializer(serializers.Serializer):
                 raise serializers.ValidationError("Invalid password format or weak password.")
         
         return attrs
+# name = models.CharField(max_length=255)
+#     slug = models.SlugField(max_length=255, unique=True, blank=True)
+#     organization_type = models.CharField(max_length=50, choices=ORGANIZATION_TYPES)
+    
+#     # Contact Information
+#     email = models.EmailField(blank=True, null=True)
+#     phone = models.CharField(max_length=20, blank=True)
+#     website = models.URLField(blank=True, null=True)
+    
+#     # Address Information
+#     address_line_1 = models.CharField(max_length=255, blank=True)
+#     address_line_2 = models.CharField(max_length=255, blank=True)
+#     city = models.CharField(max_length=100, blank=True)
+#     state = models.CharField(max_length=100, blank=True)
+#     postal_code = models.CharField(max_length=20, blank=True)
+#     country = models.CharField(max_length=100, blank=True)
+    
+#     # Business Information
+#     license_number = models.CharField(max_length=100, blank=True, null=True)
+#     tax_id = models.CharField(max_length=50, blank=True, null=True)
+#     established_date = models.DateField(blank=True, null=True)
+    
+#     # Settings
+#     timezone = models.CharField(max_length=50, default='UTC')
+#     currency = models.CharField(max_length=3, default='USD')
+#     language = models.CharField(max_length=10, default='en')
 
+
+# class OrganizationMember(models.Model):
+#     """
+#     Membership model linking users to organizations
+#     """
+#     STATUS_CHOICES = [
+#         ('pending', 'Pending'),
+#         ('active', 'Active'),
+#         ('inactive', 'Inactive'),
+#         ('suspended', 'Suspended'),
+#     ]
+    
+#     id = models.AutoField(primary_key=True)
+#     uuid = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
+    
+#     # Relationships
+#     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='organization_memberships')
+#     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='members')
+    
+#     # Membership details - removed member_role, will use user.role.name
+#     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+#     is_primary = models.BooleanField(default=False)  # Primary organization for the user
+#     is_active = models.BooleanField(default=True)
+    
+#     # Permissions - will be managed manually via policies
+#     # custom_permissions = models.ManyToManyField(UserPermission, blank=True, related_name='organization_members')
+    
+#     # Invitation details
+#     invited_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='sent_invitations')
+#     invited_at = models.DateTimeField(auto_now_add=True)
+#     joined_at = models.DateTimeField(null=True, blank=True)
+    
+#     # Employment details
+#     employee_id = models.CharField(max_length=50, blank=True, null=True)
+#     department = models.CharField(max_length=100, blank=True)
+#     job_title = models.CharField(max_length=100, blank=True)
+#     start_date = models.DateField(null=True, blank=True)
+#     end_date = models.DateField(null=True, blank=True)
+    
+#     # Timestamps
+#     created_at = models.DateTimeField(auto_now_add=True)
+#     updated_at = models.DateTimeField(auto_now=True)
 
 class OrganizationSerializer(serializers.ModelSerializer):
     """
     Serializer for Organization model
     """
-    member_count = serializers.SerializerMethodField()
-    created_by_name = serializers.CharField(source='created_by.full_name', read_only=True)
+    name = serializers.CharField(required=True)
+    organization_type = serializers.CharField(required=True)
+    email = serializers.EmailField(required=False)
+    phone = serializers.CharField(required=False)
+    website = serializers.URLField(required=False)
+    address_line_1 = serializers.CharField(required=False)
+    address_line_2 = serializers.CharField(required=False)
+    city = serializers.CharField(required=False)
+    state = serializers.CharField(required=False)
+    postal_code = serializers.CharField(required=False)
+    country = serializers.CharField(required=False)
+    license_number = serializers.CharField(required=False)
+    tax_id = serializers.CharField(required=False)
+    established_date = serializers.DateField(required=False)
+    timezone = serializers.CharField(required=False)
+    currency = serializers.CharField(required=False)
+    language = serializers.CharField(required=False)
+    
+    # Field for superadmin to select primary user
+    primary_user_uuid = serializers.UUIDField(required=False, write_only=True)
     
     class Meta:
         model = Organization
         fields = [
-            'id', 'uuid', 'name', 'slug', 'organization_type', 
+            'name', 'organization_type', 
             'email', 'phone', 'website',
             'address_line_1', 'address_line_2', 'city', 'state', 
             'postal_code', 'country',
             'license_number', 'tax_id', 'established_date',
             'timezone', 'currency', 'language',
-            'is_active', 'is_verified',
-            'created_at', 'updated_at', 'created_by_name', 'member_count'
+            'is_active', 'is_verified', 'created_at', 'updated_at',
+            'primary_user_uuid'
         ]
-        read_only_fields = ['id', 'uuid', 'slug', 'created_at', 'updated_at', 'created_by_name', 'member_count']
-    
-    def get_member_count(self, obj):
-        """Get the number of active members in the organization"""
-        return obj.members.filter(is_active=True).count()
-    
-    def create(self, validated_data):
-        """Create organization and add creator as owner"""
-        user = self.context['request'].user
-        organization = Organization.objects.create(
-            created_by=user,
-            **validated_data
-        )
+        read_only_fields = ['created_at', 'updated_at', 'is_active', 'is_verified']
+
+    def validate_organization_type(self, value):
+        """Validate organization type against model choices"""
+        valid_types = [choice[0] for choice in Organization.ORGANIZATION_TYPES]
+        if value not in valid_types:
+            raise serializers.ValidationError(
+                f"Invalid organization type. Must be one of: {', '.join(valid_types)}"
+            )
+        return value
+
+    def validate_name(self, value):
+        """Check for duplicate organization names"""
+        if Organization.objects.filter(name__iexact=value).exists():
+            raise serializers.ValidationError("Organization with this name already exists.")
+        return value
+
+    def validate_primary_user_uuid(self, value):
+        """Validate primary user selection for superadmin"""
+        if value:
+            try:
+                user = User.objects.get(uuid=value)
+                # Only allow practice manager roles to be primary users
+                if user.role.name not in [UserRoles.PRACTICE_MANAGER]:
+                    raise serializers.ValidationError("Only practice manager users can be primary members.")
+                
+                # Check if user is already a primary member of another organization
+                existing_primary_membership = OrganizationMember.objects.filter(
+                    user=user, 
+                    is_primary=True, 
+                    is_active=True
+                ).first()
+                
+                if existing_primary_membership:
+                    # If we're updating an existing organization, allow if it's the same organization
+                    if hasattr(self, 'instance') and self.instance:
+                        if existing_primary_membership.organization != self.instance:
+                            raise serializers.ValidationError(
+                                f"User is already a primary member of organization '{existing_primary_membership.organization.name}'"
+                            )
+                    else:
+                        # During creation, user should not be primary member of any organization
+                        raise serializers.ValidationError(
+                            f"User is already a primary member of organization '{existing_primary_membership.organization.name}'"
+                        )
+                
+                return value
+            except User.DoesNotExist:
+                raise serializers.ValidationError("User not found.")
+        return value
+
+    def validate(self, attrs):
+        """Validate based on user role"""
+        request = self.context.get('request')
+        if request and request.user:
+            user = request.user
+            
+            # Superadmin can optionally select a primary user
+            if user.role.name == 'superadmin':
+                # primary_user_uuid is optional for superadmin
+                pass
+            
+            # Practice managers cannot select primary user (they become primary automatically)
+            elif user.role.name == 'practice_manager':
+                if 'primary_user_uuid' in attrs:
+                    raise serializers.ValidationError("Practice managers cannot select primary user. They automatically become the primary member.")
         
-        # Add creator as owner of the organization
-        OrganizationMember.objects.create(
-            user=user,
-            organization=organization,
-            member_role='owner',
-            status='active',
-            is_primary=True,
-            joined_at=timezone.now()
-        )
+        return attrs
+
+    def create(self, validated_data):
+        """Create organization and handle membership based on user role"""
+        request = self.context.get('request')
+        user = request.user if request else None
+        
+        # Remove primary_user_uuid from validated_data as it's not an Organization field
+        primary_user_uuid = validated_data.pop('primary_user_uuid', None)
+        
+        # Set audit fields
+        if user:
+            validated_data['created_by'] = user
+            validated_data['updated_by'] = user
+            
+            # Set additional fields for superadmin
+            if user.role.name == 'superadmin':
+                validated_data['is_verified'] = True
+                validated_data['is_active'] = True
+
+        # Create organization
+        organization = Organization.objects.create(**validated_data)
+        
+        # Handle membership creation based on user role
+        if user:
+            if user.role.name == 'superadmin':
+                # Superadmin does NOT join organization
+                # If primary_user_uuid is provided, make that user the primary member
+                if primary_user_uuid:
+                    primary_user = User.objects.get(uuid=primary_user_uuid)
+                    OrganizationMember.objects.create(
+                        user=primary_user,
+                        organization=organization,
+                        status='active',
+                        is_primary=True,
+                        invited_by=user,
+                        joined_at=timezone.now()
+                    )
+            
+            elif user.role.name == 'practice_manager':
+                # Practice manager automatically becomes primary member
+                OrganizationMember.objects.create(
+                    user=user,
+                    organization=organization,
+                    status='active',
+                    is_primary=True,
+                    invited_by=user,
+                    joined_at=timezone.now()
+                )
         
         return organization
 
