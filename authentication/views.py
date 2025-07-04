@@ -8,6 +8,7 @@ from django.conf import settings
 from utils.api_response import APIResponseBuilder
 from django.contrib.auth import authenticate, get_user_model
 import uuid
+from authentication.permissions import HasRoles
 
 from .serializers import (
     LoginSerializer, RegisterSerializer, ForgotPasswordSerializer,
@@ -503,22 +504,60 @@ class UserSessionsView(APIView):
     """
     Get user's active sessions
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = [UserRoles.SUPERADMIN]
     
     def get(self, request):
         try:
             sessions = UserSession.objects.filter(
-                user=request.user,
                 is_active=True,
                 expires_at__gt=timezone.now()
-            ).select_related('device', 'location')
+            ).select_related('device', 'location', 'user__role').prefetch_related(
+                'user__organization_memberships__organization'
+            )
             
             sessions_data = []
             current_device_id = DeviceTracker.generate_device_fingerprint(request)
             
             for session in sessions:
+                # Get organization details for the user
+                organization_details = None
+                if session.user.role.name != 'superadmin':
+                    organization_membership = session.user.organization_memberships.filter(is_active=True).first()
+                    if organization_membership:
+                        organization_details = {
+                            'uuid': str(organization_membership.organization.uuid),
+                            'name': organization_membership.organization.name,
+                            'organization_type': organization_membership.organization.organization_type,
+                            'email': organization_membership.organization.email,
+                            'phone': organization_membership.organization.phone,
+                            'city': organization_membership.organization.city,
+                            'state': organization_membership.organization.state,
+                            'country': organization_membership.organization.country,
+                            'membership': {
+                                'status': organization_membership.status,
+                                'is_primary': organization_membership.is_primary,
+                                'employee_id': organization_membership.employee_id,
+                                'department': organization_membership.department,
+                                'job_title': organization_membership.job_title,
+                                'joined_at': organization_membership.joined_at,
+                            }
+                        }
+                
                 sessions_data.append({
                     'id': session.id,
+                    'uuid': session.uuid,
+                    'user': {
+                        'uuid': session.user.uuid,
+                        'email': session.user.email,
+                        'first_name': session.user.first_name,
+                        'last_name': session.user.last_name,
+                    },
+                    'role': {
+                        'name': session.user.role.name,
+                        'display_name': session.user.role.display_name
+                    },
+                    'organization': organization_details,
                     'device': {
                         'name': session.device.device_name,
                         'type': session.device.device_type,
@@ -557,21 +596,21 @@ class EndSessionView(APIView):
     """
     End a specific session
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = [UserRoles.SUPERADMIN]
     
-    def post(self, request):
+    def delete(self, request, uuid):
         try:
-            session_id = request.data.get('session_id')
+            session_uuid = uuid
             
-            if not session_id:
+            if not session_uuid:
                 return APIResponseBuilder.error(
                     message="Session ID is required",
                     status_code=status.HTTP_400_BAD_REQUEST
                 )
             
             session = UserSession.objects.filter(
-                id=session_id,
-                user=request.user,
+                uuid=session_uuid,
                 is_active=True
             ).first()
             

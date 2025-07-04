@@ -29,7 +29,7 @@ urlpatterns = [
     
     # Session Management
     path('sessions/', views.UserSessionsView.as_view(), name='user_sessions'),
-    path('end-session/', views.EndSessionView.as_view(), name='end_session'),
+    path('end-session/<uuid:uuid>/', views.EndSessionView.as_view(), name='end_session'),
     
     # User Info
     path('user-info/', views.UserInfoView.as_view(), name='user_info'), # get user info and organization info
