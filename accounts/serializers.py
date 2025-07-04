@@ -85,12 +85,11 @@ class UserCreateSerializer(serializers.ModelSerializer):
         if not UserRoles.objects.filter(name=value).exists():
             raise serializers.ValidationError("Invalid role specified.")
         
-        # Practice managers can only create dentist and practice_manager roles
+        # Practice managers can only create dentist roles
         if user.role.name == UserRoles.PRACTICE_MANAGER:
-            allowed_roles = [UserRoles.DENTIST, UserRoles.PRACTICE_MANAGER]
-            if value not in allowed_roles:
+            if value != UserRoles.DENTIST:
                 raise serializers.ValidationError(
-                    "Practice managers can only create dentist and practice manager accounts."
+                    "Practice managers can only create dentist accounts."
                 )
         
         return value
@@ -100,12 +99,29 @@ class UserCreateSerializer(serializers.ModelSerializer):
         
         # Practice managers must have organization membership
         if user.role.name == UserRoles.PRACTICE_MANAGER:
-            if not user.organization_memberships.filter(is_active=True).exists():
-                raise serializers.ValidationError("You are not a member of any organization.")
+            if not user.organization_memberships.filter(is_active=True, is_primary=True).exists():
+                raise serializers.ValidationError("You are not a primary member of any organization.")
             
             # Organization UUID is required for practice managers
             if not attrs.get('organization_uuid'):
                 raise serializers.ValidationError("Organization is required for practice managers.")
+        
+        # Superadmin validation - if creating practice manager, check primary manager doesn't exist
+        if user.role.name == UserRoles.SUPERADMIN and attrs.get('role') == UserRoles.PRACTICE_MANAGER:
+            if attrs.get('organization_uuid'):
+                try:
+                    organization = Organization.objects.get(uuid=attrs['organization_uuid'])
+                    existing_primary_manager = OrganizationMember.objects.filter(
+                        organization=organization,
+                        user__role__name=UserRoles.PRACTICE_MANAGER,
+                        is_primary=True,
+                        is_active=True
+                    ).first()
+                    
+                    if existing_primary_manager:
+                        raise serializers.ValidationError("This organization already has a primary practice manager.")
+                except Organization.DoesNotExist:
+                    raise serializers.ValidationError("Organization not found.")
         
         return attrs
     
@@ -130,6 +146,10 @@ class UserCreateSerializer(serializers.ModelSerializer):
         if validated_data.get('organization_uuid'):
             try:
                 organization = Organization.objects.get(uuid=validated_data['organization_uuid'])
+                
+                # Set is_primary=True for practice managers, False for dentists
+                is_primary = role_name == UserRoles.PRACTICE_MANAGER
+                
                 OrganizationMember.objects.create(
                     user=user,
                     organization=organization,
@@ -137,7 +157,7 @@ class UserCreateSerializer(serializers.ModelSerializer):
                     job_title=validated_data.get('job_title', ''),
                     employee_id=validated_data.get('employee_id', ''),
                     status='active',
-                    is_primary=True,
+                    is_primary=is_primary,
                     invited_by=self.context['request'].user,
                     joined_at=timezone.now()
                 )
@@ -501,25 +521,7 @@ class OrganizationMemberSerializer(serializers.ModelSerializer):
         ]
 
 
-class InviteUserSerializer(serializers.Serializer):
-    """
-    Serializer for inviting users to organization
-    """
-    email = serializers.EmailField(required=True)
-    department = serializers.CharField(max_length=100, required=False)
-    job_title = serializers.CharField(max_length=100, required=False)
-    employee_id = serializers.CharField(max_length=50, required=False)
-    
-    def validate_email(self, value):
-        """Check if user already exists in the organization"""
-        organization_id = self.context.get('organization_id')
-        if organization_id:
-            if OrganizationMember.objects.filter(
-                user__email=value, 
-                organization_id=organization_id
-            ).exists():
-                raise serializers.ValidationError("User is already a member of this organization.")
-        return value
+
 
 
 class UpdateMemberRoleSerializer(serializers.Serializer):
@@ -530,113 +532,6 @@ class UpdateMemberRoleSerializer(serializers.Serializer):
     job_title = serializers.CharField(max_length=100, required=False)
     employee_id = serializers.CharField(max_length=50, required=False)
 
-
-class CreateDentistSerializer(serializers.ModelSerializer):
-    """
-    Serializer for practice managers to create dentist accounts
-    """
-    email = serializers.EmailField(required=True)
-    password = serializers.CharField(write_only=True, required=True)
-    first_name = serializers.CharField(required=True, max_length=30)
-    last_name = serializers.CharField(required=True, max_length=30)
-    middle_name = serializers.CharField(required=False, max_length=30)
-    
-    # Organization membership details
-    organization_id = serializers.IntegerField(required=True)
-    department = serializers.CharField(max_length=100, required=False)
-    job_title = serializers.CharField(max_length=100, required=False)
-    employee_id = serializers.CharField(max_length=50, required=False)
-    
-    class Meta:
-        model = User
-        fields = [
-            'email', 'password', 'first_name', 'middle_name', 'last_name',
-            'organization_id', 'department', 'job_title', 'employee_id'
-        ]
-    
-    def validate_email(self, value):
-        if User.objects.filter(email=value).exists():
-            raise serializers.ValidationError("User with this email already exists.")
-        return value
-    
-    def validate_password(self, value):
-        try:
-            # Decrypt password from frontend
-            decrypted_password = PasswordCrypto.decrypt_password(value)
-            
-            # Validate password strength
-            validate_password(decrypted_password)
-            
-            return value  # Return encrypted password for storage processing
-        except Exception as e:
-            raise serializers.ValidationError("Invalid password format or weak password.")
-    
-    def validate_organization_id(self, value):
-        """Validate that organization exists and user has permission to add members"""
-        try:
-            organization = Organization.objects.get(id=value)
-        except Organization.DoesNotExist:
-            raise serializers.ValidationError("Organization does not exist.")
-        
-        user = self.context['request'].user
-        
-        # Check if user is a member of this organization with appropriate permissions
-        membership = OrganizationMember.objects.filter(
-            user=user,
-            organization=organization,
-            is_active=True
-        ).first()
-        
-        if not membership:
-            raise serializers.ValidationError("You are not a member of this organization.")
-        
-        if not membership.can_invite_users():
-            raise serializers.ValidationError("You don't have permission to add members to this organization.")
-        
-        return value
-    
-    def create(self, validated_data):
-        # Extract organization data
-        organization_id = validated_data.pop('organization_id')
-        department = validated_data.pop('department', '')
-        job_title = validated_data.pop('job_title', '')
-        employee_id = validated_data.pop('employee_id', '')
-        
-        # Get dentist role
-        dentist_role, created = UserRoles.objects.get_or_create(
-            name=UserRoles.DENTIST,
-            defaults={
-                'display_name': 'Dentist',
-                'description': 'Dental professional with access to patient records and clinical features.'
-            }
-        )
-        
-        # Create user with dentist role using encrypted password
-        user = User.objects.create_user_with_encrypted_password(
-            email=validated_data['email'],
-            encrypted_password=validated_data['password'],
-            first_name=validated_data['first_name'],
-            middle_name=validated_data.get('middle_name', ''),
-            last_name=validated_data['last_name'],
-            role=dentist_role,
-            created_by=self.context['request'].user
-        )
-        
-        # Create organization membership
-        organization = Organization.objects.get(id=organization_id)
-        OrganizationMember.objects.create(
-            user=user,
-            organization=organization,
-            department=department,
-            job_title=job_title,
-            employee_id=employee_id,
-            status='active',
-            is_primary=True,
-            invited_by=self.context['request'].user,
-            joined_at=timezone.now()
-        )
-        
-        return user
 
 
 class OrganizationListSerializer(serializers.ModelSerializer):

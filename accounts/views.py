@@ -14,8 +14,7 @@ from .serializers import (
     UserSerializer, UserCreateSerializer, UserUpdateSerializer,
     UserProfileSerializer, ChangePasswordSerializer,
     OrganizationSerializer, OrganizationListSerializer,
-    OrganizationMemberSerializer, InviteUserSerializer,
-    UpdateMemberRoleSerializer, CreateDentistSerializer
+    OrganizationMemberSerializer
 )
 from authentication.permissions import HasRoles, IsPracticeManagerOrAdmin, IsSuperAdmin
 from utils.email_utils import send_verification_email, send_password_to_user, send_password_reset_success_email
@@ -139,15 +138,67 @@ class UserListView(APIView):
 
 """Create a new user with any organization or with organization , if practice_manager create user it must be in their organization. Also generate a random password and send it to the user's email"""
 class UserCreateView(APIView):
-    """Create a new user - Admin and Manager only"""
+    """
+    Create a new user
+    - Superadmins: can create users in any organization and select from Users table
+    - Practice managers: can create users only in their organization and only dentist role
+    """
     permission_classes = [permissions.IsAuthenticated, HasRoles]
-    required_roles = ['superadmin']
+    required_roles = ['superadmin', 'practice_manager']
     
     @transaction.atomic
     def post(self, request):
         try:
             user = request.user
             data = request.data.copy()  # Make a copy to avoid modifying original request data
+
+            # Role-based validation
+            if user.role.name == UserRoles.PRACTICE_MANAGER:
+                # Practice manager can only create dentist users
+                if data.get('role') != UserRoles.DENTIST:
+                    return APIResponseBuilder.error(
+                        message="Practice managers can only create dentist accounts",
+                        status_code=status.HTTP_403_FORBIDDEN
+                    )
+                
+                # Get practice manager's primary organization
+                user_membership = user.organization_memberships.filter(
+                    is_active=True,
+                    is_primary=True
+                ).first()
+                
+                if not user_membership:
+                    return APIResponseBuilder.error(
+                        message="You are not a primary member of any organization",
+                        status_code=status.HTTP_403_FORBIDDEN
+                    )
+                
+                # Force organization to be practice manager's organization
+                data['organization_uuid'] = str(user_membership.organization.uuid)
+            
+            elif user.role.name == UserRoles.SUPERADMIN:
+                # Superadmin can create any role
+                # If creating practice manager, check if organization already has a primary practice manager
+                if data.get('role') == UserRoles.PRACTICE_MANAGER and data.get('organization_uuid'):
+                    try:
+                        organization = Organization.objects.get(uuid=data['organization_uuid'])
+                        existing_primary_manager = OrganizationMember.objects.filter(
+                            organization=organization,
+                            user__role__name=UserRoles.PRACTICE_MANAGER,
+                            is_primary=True,
+                            is_active=True
+                        ).first()
+                        
+                        if existing_primary_manager:
+                            return APIResponseBuilder.error(
+                                message="This organization already has a primary practice manager",
+                                status_code=status.HTTP_400_BAD_REQUEST
+                            )
+                    except Organization.DoesNotExist:
+                        return APIResponseBuilder.error(
+                            message="Organization not found",
+                            status_code=status.HTTP_404_NOT_FOUND
+                        )
 
             serializer = UserCreateSerializer(data=data, context={'request': request})
             if serializer.is_valid():
@@ -722,275 +773,165 @@ class OrganizationDetailView(APIView):
 class OrganizationMembersView(APIView):
     """
     List members of an organization
+    - Practice managers: view members of their primary organization only
+    - Superadmins: view members of any organization (requires organization_uuid query param)
     """
     serializer_class = OrganizationMemberSerializer
     permission_classes = [permissions.IsAuthenticated, HasRoles]
     required_roles = ['practice_manager', 'superadmin']
     
-    def get(self, request, uuid):
+    def get(self, request):
         try:
-            organization = get_organization_for_user(request.user, uuid)
-            if not organization:
-                return APIResponseBuilder.error(
-                    message="Organization not found",
-                    status_code=status.HTTP_404_NOT_FOUND
-                )
-            return APIResponseBuilder.success(
-                data=OrganizationMember.objects.filter(
-                    organization=organization,
-                    is_active=True
-                ).select_related('user', 'organization', 'invited_by')
-            )
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-
-class InviteUserToOrganizationView(APIView):
-    """
-    Invite a user to join an organization
-    """
-    serializer_class = InviteUserSerializer
-    permission_classes = [permissions.IsAuthenticated, HasRoles]
-    required_roles = ['practice_manager', 'superadmin']
-
-    def post(self, request, uuid):
-        try:
-            organization = get_organization_for_user(request.user, uuid)
-            if not organization:
-                return APIResponseBuilder.error(
-                    message="Organization not found",
-                    status_code=status.HTTP_404_NOT_FOUND
-                )
-            # if user is practice manager, check if they can invite users
-            if self.request.user.role.name == UserRoles.PRACTICE_MANAGER:
-                user_membership = OrganizationMember.objects.filter(
-                    user=request.user,
-                    organization=organization,
-                    is_active=True
-                ).first()
-                if not user_membership or not user_membership.can_invite_users():
-                    raise permissions.PermissionDenied("You don't have permission to invite users to this organization.")
+            user = request.user
+            organization_uuid = request.query_params.get('organization_uuid')
             
-            serializer = self.serializer_class(data=request.data, context={'organization_id': uuid})
-            if serializer.is_valid():
-                email = serializer.validated_data['email']
-                user = User.objects.filter(email=email).first()
-                if not user:
+            # Superadmin logic
+            if user.role.name == UserRoles.SUPERADMIN:
+                if organization_uuid:
+                    # Superadmin can view any organization's members
+                    try:
+                        organization = Organization.objects.get(uuid=organization_uuid)
+                    except Organization.DoesNotExist:
+                        return APIResponseBuilder.error(
+                            message="Organization not found",
+                            status_code=status.HTTP_404_NOT_FOUND
+                        )
+                else:
                     return APIResponseBuilder.error(
-                        message="User with this email does not exist. They need to register first.",
-                        status_code=status.HTTP_404_NOT_FOUND
+                        message="organization_uuid query parameter is required for superadmin",
+                        status_code=status.HTTP_400_BAD_REQUEST
+                    )
+            
+            # Practice manager logic
+            elif user.role.name == UserRoles.PRACTICE_MANAGER:
+                # Get practice manager's primary organization
+                user_membership = user.organization_memberships.filter(
+                    is_active=True,
+                    is_primary=True
+                ).first()
+                
+                if not user_membership:
+                    return APIResponseBuilder.error(
+                        message="You are not a primary member of any organization",
+                        status_code=status.HTTP_403_FORBIDDEN
                     )
                 
-                # Create organization membership
-                membership = OrganizationMember.objects.create(
-                    user=user,
-                    organization=organization,
-                    department=serializer.validated_data.get('department', ''),
-                    job_title=serializer.validated_data.get('job_title', ''),
-                    employee_id=serializer.validated_data.get('employee_id', ''),
-                    status='pending',
-                    invited_by=request.user
-                )
-                return APIResponseBuilder.success(
-                    data={
-                        'message': 'User invited successfully',
-                        'membership': OrganizationMemberSerializer(membership).data
-                    },
-                    status_code=status.HTTP_201_CREATED
-                )
-            return APIResponseBuilder.error(
-                message="Invalid data",
-                errors=serializer.errors,
-                status_code=status.HTTP_400_BAD_REQUEST
-            )
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-
-class AcceptOrganizationInvitationView(APIView):
-    """
-    Accept an organization invitation
-    """
-    permission_classes = [permissions.IsAuthenticated, HasRoles]
-    required_roles = ['practice_manager', 'dentist']
-
-    def post(self, request, uuid):
-        try:
-            organization = get_organization_for_user(request.user, uuid)
-            if not organization:
+                organization = user_membership.organization
+            
+            else:
                 return APIResponseBuilder.error(
-                    message="Organization not found",
-                    status_code=status.HTTP_404_NOT_FOUND
-                )
-            membership = OrganizationMember.objects.filter(
-                user=request.user,
-                organization=organization,
-                status='pending'
-            ).first()
-            if not membership:
-                return APIResponseBuilder.error(
-                    message="You don't have a pending invitation to this organization.",    
-                    status_code=status.HTTP_404_NOT_FOUND
+                    message="You don't have permission to view organization members",
+                    status_code=status.HTTP_403_FORBIDDEN
                 )
             
-            membership.activate_membership()
-            
-            return APIResponseBuilder.success(
-                data={
-                    'message': 'Organization invitation accepted successfully',
-                    'membership': OrganizationMemberSerializer(membership).data
-                }
-            )
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-        
-
-class CreateDentistAccountView(APIView):
-    """
-    Allow practice managers and superadmins to create dentist accounts
-    """
-    serializer_class = CreateDentistSerializer
-    permission_classes = [permissions.IsAuthenticated, HasRoles]
-    required_roles = ['practice_manager', 'superadmin']
-    
-    def post(self, request):
-        try:
-            serializer = CreateDentistSerializer(data=request.data, context={'request': request})
-            if serializer.is_valid():
-                user = serializer.save()
-                return APIResponseBuilder.success(
-                    data=serializer.data,
-                    message="Dentist account created successfully"
-                )
-            return APIResponseBuilder.error(
-                message="Invalid data",
-                errors=serializer.errors,
-                status_code=status.HTTP_400_BAD_REQUEST
-            )
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-
-class UpdateMemberRoleView(APIView):
-    """
-    Update a member's details in the organization
-    """
-    serializer_class = UpdateMemberRoleSerializer
-    permission_classes = [permissions.IsAuthenticated, HasRoles]
-    required_roles = ['practice_manager', 'superadmin']
-    
-    def put(self, request, uuid, member_uuid):
-        try:
-            organization = get_organization_for_user(request.user, uuid)
-            if not organization:
-                return APIResponseBuilder.error(
-                    message="Organization not found",
-                    status_code=status.HTTP_404_NOT_FOUND
-                )
-            
-            # Check if user has permission to update member details
-            user_membership = OrganizationMember.objects.filter(
-                user=request.user,
+            # Get organization members
+            members = OrganizationMember.objects.filter(
                 organization=organization,
                 is_active=True
-            ).first()
+            ).select_related('user', 'organization', 'invited_by')
             
-            if not user_membership or not user_membership.can_manage_members():
-                return APIResponseBuilder.error(
-                    message="You don't have permission to update member details.",
-                    status_code=status.HTTP_403_FORBIDDEN
-                )
-            
-            member = OrganizationMember.objects.get(uuid=member_uuid, organization=organization)    
-            # check if user is the member of the organization
-            if member.user != request.user:
-                return APIResponseBuilder.error(
-                    message="You don't have permission to update this member's details.",
-                    status_code=status.HTTP_403_FORBIDDEN
-                )
-            
-            serializer = self.serializer_class(member, data=request.data)
-            
-            if serializer.is_valid():
-                serializer.save()
-                return APIResponseBuilder.success(data=serializer.data)
-            
-            
-            return APIResponseBuilder.error(
-                message="Invalid data",
-                errors=serializer.errors,
-                status_code=status.HTTP_400_BAD_REQUEST
+            serializer = self.serializer_class(members, many=True)
+            return APIResponseBuilder.success(
+                data=serializer.data,
+                message="Organization members fetched successfully"
             )
+            
         except Exception as e:
             return APIResponseBuilder.error(
                 message=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-
 
 class RemoveOrganizationMemberView(APIView):
     """
     Remove a member from the organization
+    - Superadmins: can deactivate any organization member by organization uuid and member uuid after validation
+    - Practice managers: can remove member from specified organization or their primary organization
     """
     permission_classes = [permissions.IsAuthenticated, HasRoles]
     required_roles = ['practice_manager', 'superadmin']
 
-    def delete(self, request, uuid, member_uuid):
+    @transaction.atomic
+    def delete(self, request, member_uuid):
         try:
-            organization = get_organization_for_user(request.user, uuid)
-            if not organization:
-                return APIResponseBuilder.error(
-                    message="Organization not found",
-                    status_code=status.HTTP_404_NOT_FOUND
-                )
-            member = OrganizationMember.objects.get(uuid=member_uuid, organization=organization)
-    
-            # Check if user has permission to remove members
-            user_membership = OrganizationMember.objects.filter(
-                user=request.user,
-                organization=organization,
-                is_active=True
-            ).first()
-    
-            if not user_membership:
-                return APIResponseBuilder.error(
-                    message="You are not a member of this organization.",
-                    status_code=status.HTTP_403_FORBIDDEN
-                )
+            user = request.user
+            organization_uuid = request.query_params.get('organization_uuid')
+            organization = None
             
-            # Users can remove themselves
-            if member.user == request.user:
-                member.is_active = False
-                member.end_date = timezone.now().date()
-                member.save()
+            # Handle organization selection based on user role
+            if user.role.name == UserRoles.SUPERADMIN:
+                # Superadmin must provide organization_uuid
+                if not organization_uuid:
+                    return APIResponseBuilder.error(
+                        message="organization_uuid query parameter is required for superadmin",
+                        status_code=status.HTTP_400_BAD_REQUEST
+                    )
                 
-                return APIResponseBuilder.success(
-                    data={'message': 'You have left the organization successfully'}
+                try:
+                    organization = Organization.objects.get(uuid=organization_uuid)
+                except Organization.DoesNotExist:
+                    return APIResponseBuilder.error(
+                        message="Organization not found",
+                        status_code=status.HTTP_404_NOT_FOUND
+                    )
+            
+            elif user.role.name == UserRoles.PRACTICE_MANAGER:
+                # Practice manager: use organization_uuid if provided, otherwise use primary organization
+                if organization_uuid:
+                    try:
+                        organization = Organization.objects.get(uuid=organization_uuid)
+                    except Organization.DoesNotExist:
+                        return APIResponseBuilder.error(
+                            message="Organization not found",
+                            status_code=status.HTTP_404_NOT_FOUND
+                        )
+                    
+                    # Check if practice manager has access to this organization
+                    user_membership = user.organization_memberships.filter(
+                        organization=organization,
+                        is_active=True,
+                        is_primary=True
+                    ).first()
+                    
+                    if not user_membership:
+                        return APIResponseBuilder.error(
+                            message="You can only remove members from your primary organization",
+                            status_code=status.HTTP_403_FORBIDDEN
+                        )
+                else:
+                    # Use practice manager's primary organization
+                    user_membership = user.organization_memberships.filter(
+                        is_active=True,
+                        is_primary=True
+                    ).first()
+                    
+                    if not user_membership:
+                        return APIResponseBuilder.error(
+                            message="You are not a primary member of any organization",
+                            status_code=status.HTTP_403_FORBIDDEN
+                        )
+                    
+                    organization = user_membership.organization
+            
+            else:
+                return APIResponseBuilder.error(
+                    message="You don't have permission to remove members",
+                    status_code=status.HTTP_403_FORBIDDEN
                 )
             
-            # Check permission for removing others
-            if not user_membership.can_manage_members():
+            # Get member to remove
+            try:
+                member = OrganizationMember.objects.get(uuid=member_uuid, organization=organization)
+            except OrganizationMember.DoesNotExist:
                 return APIResponseBuilder.error(
-                    message="You don't have permission to remove members.",
-                    status_code=status.HTTP_403_FORBIDDEN
+                    message="Member not found in the specified organization",
+                    status_code=status.HTTP_404_NOT_FOUND
                 )
             
             # Prevent non-superadmins from removing superadmins
-            if member.user.role.name == UserRoles.SUPERADMIN and user_membership.user.role.name != UserRoles.SUPERADMIN:
+            if member.user.role.name == UserRoles.SUPERADMIN and user.role.name != UserRoles.SUPERADMIN:
                 return APIResponseBuilder.error(
-                    message="Only superadmins can remove other superadmins.",
+                    message="Only superadmins can remove other superadmins",
                     status_code=status.HTTP_403_FORBIDDEN
                 )
             
@@ -1000,57 +941,12 @@ class RemoveOrganizationMemberView(APIView):
             member.save()
             
             return APIResponseBuilder.success(
-                data={'message': 'Member removed from organization successfully'}
+                message="Member removed from organization successfully"
             )
 
-        except OrganizationMember.DoesNotExist:
-            return APIResponseBuilder.error(
-                message="Member not found",
-                status_code=status.HTTP_404_NOT_FOUND
-            )
         except Exception as e:
             return APIResponseBuilder.error(
                 message=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
-class SetPrimaryOrganizationView(APIView):
-    """
-    Set an organization as the user's primary organization
-    """
-    permission_classes = [permissions.IsAuthenticated, HasRoles]
-    required_roles = ['practice_manager', 'superadmin']
-
-    def post(self, request, uuid):
-        try:
-            organization = get_organization_for_user(request.user, uuid)
-            if not organization:
-                return APIResponseBuilder.error(
-                    message="Organization not found",
-                    status_code=status.HTTP_404_NOT_FOUND
-                )
-            membership = OrganizationMember.objects.filter(
-                user=request.user,
-                organization=organization,
-                is_active=True
-            ).first()
-            if not membership:
-                return APIResponseBuilder.error(
-                    message="You are not a member of this organization.",
-                    status_code=status.HTTP_403_FORBIDDEN
-                )
-            membership.set_as_primary()
-            return APIResponseBuilder.success(
-                data={
-                    'message': 'Primary organization updated successfully',
-                    'organization': OrganizationListSerializer(
-                        membership.organization,
-                        context={'request': request}
-                    ).data
-                }
-            )
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
