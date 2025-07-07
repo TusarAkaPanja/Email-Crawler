@@ -71,7 +71,7 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'core_services.wsgi.application'
 
-# Database
+# Database with SSL certificate
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
@@ -80,6 +80,12 @@ DATABASES = {
         'PASSWORD': os.getenv('DB_PASSWORD', '12345678'),
         'HOST': os.getenv('DB_HOST', 'localhost'),
         'PORT': os.getenv('DB_PORT', '5432'),
+        'OPTIONS': {
+            'sslmode': os.getenv('DB_SSL_MODE', 'verify-full'),  # Use verify-full for strict SSL
+            'sslrootcert': os.getenv('DB_SSL_ROOT_CERT', str(BASE_DIR / 'data' / 'ca-certificate.crt')),
+            'sslcert': os.getenv('DB_SSL_CLIENT_CERT', str(BASE_DIR / 'data' / 'client-certificate.crt')),
+            'sslkey': os.getenv('DB_SSL_CLIENT_KEY', str(BASE_DIR / 'data' / 'client-key.key')),
+        },
     }
 }
 

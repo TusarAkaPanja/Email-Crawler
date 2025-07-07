@@ -32,7 +32,16 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # Create necessary directories
-RUN mkdir -p /app/staticfiles /app/media /app/logs
+RUN mkdir -p /app/staticfiles /app/media /app/logs /app/data
+
+# Copy SSL certificates and configuration files
+# Note: The data directory should contain your SSL certificates
+COPY data/ /app/data/
+
+# Set proper permissions for SSL certificates (security best practice)
+RUN if [ -f /app/data/client-key.key ]; then chmod 600 /app/data/client-key.key; fi && \
+    if [ -f /app/data/client-certificate.crt ]; then chmod 644 /app/data/client-certificate.crt; fi && \
+    if [ -f /app/data/ca-certificate.crt ]; then chmod 644 /app/data/ca-certificate.crt; fi
 
 # Copy and set permissions for entrypoint
 COPY entrypoint.sh /app/entrypoint.sh
