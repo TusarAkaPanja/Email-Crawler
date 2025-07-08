@@ -46,6 +46,10 @@ RUN if [ -f /app/data/client-key.key ]; then chmod 600 /app/data/client-key.key;
 # Copy and set permissions for entrypoint
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
+RUN chmod 600 /app/data/ssl/ca-certificate.crt
+RUN chmod 600 /app/data/ssl/client-certificate.crt
+RUN chmod 600 /app/data/ssl/client-key.key
+
 
 # Expose port
 EXPOSE 8000
