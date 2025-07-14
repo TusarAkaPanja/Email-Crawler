@@ -5,6 +5,7 @@ from django.conf.urls.static import static
 urlpatterns = [
     path('api/auth/', include('authentication.urls')),
     path('api/accounts/', include('accounts.urls')),
+    path('api/templates/', include('template_engine.urls')),
 ]
 
 # Serve media files in development
