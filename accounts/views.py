@@ -440,9 +440,9 @@ class OrganizationListView(APIView):
                             'line_1': org.address_line_1,
                             'line_2': org.address_line_2,
                             'city': org.city,
-                            'state': org.state,
+                            'state': org.state.name if org.state else None,
                             'postal_code': org.postal_code,
-                            'country': org.country
+                            'country': org.country.name if org.country else None
                         },
                         'business_info': {
                             'license_number': org.license_number,
@@ -450,8 +450,8 @@ class OrganizationListView(APIView):
                             'established_date': org.established_date
                         },
                         'settings': {
-                            'timezone': org.timezone,
-                            'currency': org.currency,
+                            'timezone': org.timezone.name if org.timezone else None,
+                            'currency': org.currency.name if org.currency else None,
                             'language': org.language
                         },
                         'status': {
@@ -545,9 +545,9 @@ class OrganizationListView(APIView):
                             'line_1': org.address_line_1,
                             'line_2': org.address_line_2,
                             'city': org.city,
-                            'state': org.state,
+                            'state': org.state.name if org.state else None,
                             'postal_code': org.postal_code,
-                            'country': org.country
+                            'country': org.country.name if org.country else None
                         },
                         'business_info': {
                             'license_number': org.license_number,
@@ -555,8 +555,8 @@ class OrganizationListView(APIView):
                             'established_date': org.established_date
                         },
                         'settings': {
-                            'timezone': org.timezone,
-                            'currency': org.currency,
+                            'timezone': org.timezone.name if org.timezone else None,
+                            'currency': org.currency.name if org.currency else None,
                             'language': org.language
                         },
                         'status': {

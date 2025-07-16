@@ -5,6 +5,7 @@ from django.utils import timezone
 from .managers import UserManager
 from django.utils.text import slugify
 from utils.crypto_utils import PasswordCrypto
+# Note: Using string references for others.models to avoid circular imports
 
 
 class Organization(models.Model):
@@ -34,9 +35,9 @@ class Organization(models.Model):
     address_line_1 = models.CharField(max_length=255, blank=True)
     address_line_2 = models.CharField(max_length=255, blank=True)
     city = models.CharField(max_length=100, blank=True)
-    state = models.CharField(max_length=100, blank=True)
+    state = models.ForeignKey('others.State', on_delete=models.SET_NULL, null=True, blank=True, related_name='organizations')
     postal_code = models.CharField(max_length=20, blank=True)
-    country = models.CharField(max_length=100, blank=True)
+    country = models.ForeignKey('others.Country', on_delete=models.SET_NULL, null=True, blank=True, related_name='organizations')
     
     # Business Information
     license_number = models.CharField(max_length=100, blank=True, null=True)
@@ -44,8 +45,8 @@ class Organization(models.Model):
     established_date = models.DateField(blank=True, null=True)
     
     # Settings
-    timezone = models.CharField(max_length=50, default='UTC')
-    currency = models.CharField(max_length=3, default='USD')
+    timezone = models.ForeignKey('others.Timezone', on_delete=models.SET_NULL, null=True, blank=True, related_name='organizations')
+    currency = models.ForeignKey('others.Currency', on_delete=models.SET_NULL, null=True, blank=True, related_name='organizations')
     language = models.CharField(max_length=10, default='en')
     
     # Status
@@ -437,7 +438,7 @@ class UserDetails(models.Model):
     ], blank=True)
     
     # Preferences
-    timezone = models.CharField(max_length=50, default='UTC')
+    timezone = models.ForeignKey('others.Timezone', on_delete=models.SET_NULL, null=True, blank=True, related_name='user_details')
     language = models.CharField(max_length=10, default='en')
     notification_preferences = models.JSONField(default=dict, blank=True)
     

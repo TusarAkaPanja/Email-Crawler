@@ -35,6 +35,7 @@ THIRD_PARTY_APPS = [
 LOCAL_APPS = [
     'accounts',
     'authentication',
+    'others',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -273,4 +274,8 @@ ROLE_EXEMPT_URLS = [
     'api/auth/resend-verification/',
     'api/docs/',
     'api/schema/',
+    'api/others/countries',
+    'api/others/states',
+    'api/others/currencies',
+    'api/others/timezones',
 ] 
