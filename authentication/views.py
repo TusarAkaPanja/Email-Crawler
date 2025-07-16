@@ -185,11 +185,16 @@ class CustomTokenObtainPairView(APIView):
                 
                 # Generate unique JTI for access token
                 access_jti = str(uuid.uuid4())
+
+                organization_uuid = authenticated_user.organization_memberships.filter(is_active=True).first().organization.uuid if authenticated_user.organization_memberships.filter(is_active=True).first() else None
                 
                 # Add custom claims to access token
                 access_token['device_id'] = device.device_id
                 access_token['session_key'] = session.session_key  # Use session's generated key
                 access_token['jti'] = access_jti  # Add unique JTI for access token
+                access_token['user_uuid'] = str(authenticated_user.uuid)
+                access_token['role'] = authenticated_user.role.name
+                access_token['organization_uuid'] = str(organization_uuid) if organization_uuid else None
                 
                 # End other sessions if single-device login is enabled
                 if getattr(settings, 'DEVICE_TRACKING', {}).get('ENABLE_SINGLE_DEVICE_LOGIN', True):
