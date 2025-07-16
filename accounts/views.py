@@ -218,7 +218,7 @@ class UserCreateView(APIView):
             else:
                 return APIResponseBuilder.error(
                     message="Invalid data provided.",
-                    errors=serializer.errors,
+                    errors="Invalid data provided.",
                     status_code=status.HTTP_400_BAD_REQUEST
                 )
         except Exception as e:
@@ -298,13 +298,13 @@ class UserProfileView(APIView):
             )
         except User.DoesNotExist:
             return APIResponseBuilder.error(
-                errors={'error': 'User not found'},
+                errors='User not found',
                 message="User not found",
                 status_code=status.HTTP_404_NOT_FOUND
             )
         except Exception as e:
             return APIResponseBuilder.error(
-                errors={'error': str(e)},
+                errors=str(e),
                 message="An error occurred while fetching user profile",
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
@@ -340,7 +340,7 @@ class ChangePasswordView(APIView):
             else:
                 return APIResponseBuilder.error(
                     message="Invalid data",
-                    errors=serializer.errors,
+                    errors="Invalid data",
                     status_code=status.HTTP_400_BAD_REQUEST
                 )
         except Exception as e:
@@ -625,7 +625,7 @@ class OrganizationCreateView(APIView):
                 )
             return APIResponseBuilder.error(
                 message="Invalid data", 
-                errors=serializer.errors,
+                errors="Invalid data",
                 status_code=status.HTTP_400_BAD_REQUEST
             )
         except Exception as e:
@@ -711,7 +711,7 @@ class OrganizationDetailView(APIView):
             
             return APIResponseBuilder.error(
                 message="Invalid data",
-                errors=serializer.errors,
+                errors="Invalid data",
                 status_code=status.HTTP_400_BAD_REQUEST
             )
             
