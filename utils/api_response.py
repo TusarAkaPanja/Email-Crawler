@@ -7,7 +7,7 @@ class APIResponseType(TypedDict):
     status: str
     message: str
     data: Optional[dict]
-    errors: Optional[dict]
+    errors: Optional[str]
 
 
 
@@ -39,13 +39,13 @@ class APIResponseBuilder:
         return Response(response_data, status=status_code)
     
     @staticmethod
-    def error(message: str, errors: Optional[dict] = None, status_code: int = status.HTTP_400_BAD_REQUEST) -> Response:
+    def error(message: str, errors: Optional[str] = None, status_code: int = status.HTTP_400_BAD_REQUEST) -> Response:
         """
         Build an error response
         
         Args:
             message (str): Error message
-            errors (dict, optional): Validation errors. Defaults to None.
+            errors (str, optional): Validation errors. Defaults to None.
             status_code (int, optional): HTTP status code. Defaults to 400.
             
         Returns:

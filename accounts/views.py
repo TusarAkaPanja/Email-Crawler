@@ -218,7 +218,7 @@ class UserCreateView(APIView):
             else:
                 return APIResponseBuilder.error(
                     message="Invalid data provided.",
-                    errors=serializer.errors,
+                    errors="Invalid data provided.",
                     status_code=status.HTTP_400_BAD_REQUEST
                 )
         except Exception as e:
@@ -298,13 +298,13 @@ class UserProfileView(APIView):
             )
         except User.DoesNotExist:
             return APIResponseBuilder.error(
-                errors={'error': 'User not found'},
+                errors='User not found',
                 message="User not found",
                 status_code=status.HTTP_404_NOT_FOUND
             )
         except Exception as e:
             return APIResponseBuilder.error(
-                errors={'error': str(e)},
+                errors=str(e),
                 message="An error occurred while fetching user profile",
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
@@ -340,7 +340,7 @@ class ChangePasswordView(APIView):
             else:
                 return APIResponseBuilder.error(
                     message="Invalid data",
-                    errors=serializer.errors,
+                    errors="Invalid data",
                     status_code=status.HTTP_400_BAD_REQUEST
                 )
         except Exception as e:
@@ -440,9 +440,9 @@ class OrganizationListView(APIView):
                             'line_1': org.address_line_1,
                             'line_2': org.address_line_2,
                             'city': org.city,
-                            'state': org.state,
+                            'state': org.state.name if org.state else None,
                             'postal_code': org.postal_code,
-                            'country': org.country
+                            'country': org.country.name if org.country else None
                         },
                         'business_info': {
                             'license_number': org.license_number,
@@ -450,8 +450,8 @@ class OrganizationListView(APIView):
                             'established_date': org.established_date
                         },
                         'settings': {
-                            'timezone': org.timezone,
-                            'currency': org.currency,
+                            'timezone': org.timezone.name if org.timezone else None,
+                            'currency': org.currency.name if org.currency else None,
                             'language': org.language
                         },
                         'status': {
@@ -545,9 +545,9 @@ class OrganizationListView(APIView):
                             'line_1': org.address_line_1,
                             'line_2': org.address_line_2,
                             'city': org.city,
-                            'state': org.state,
+                            'state': org.state.name if org.state else None,
                             'postal_code': org.postal_code,
-                            'country': org.country
+                            'country': org.country.name if org.country else None
                         },
                         'business_info': {
                             'license_number': org.license_number,
@@ -555,8 +555,8 @@ class OrganizationListView(APIView):
                             'established_date': org.established_date
                         },
                         'settings': {
-                            'timezone': org.timezone,
-                            'currency': org.currency,
+                            'timezone': org.timezone.name if org.timezone else None,
+                            'currency': org.currency.name if org.currency else None,
                             'language': org.language
                         },
                         'status': {
@@ -625,7 +625,7 @@ class OrganizationCreateView(APIView):
                 )
             return APIResponseBuilder.error(
                 message="Invalid data", 
-                errors=serializer.errors,
+                errors="Invalid data",
                 status_code=status.HTTP_400_BAD_REQUEST
             )
         except Exception as e:
@@ -711,7 +711,7 @@ class OrganizationDetailView(APIView):
             
             return APIResponseBuilder.error(
                 message="Invalid data",
-                errors=serializer.errors,
+                errors="Invalid data",
                 status_code=status.HTTP_400_BAD_REQUEST
             )
             

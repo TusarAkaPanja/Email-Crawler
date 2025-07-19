@@ -51,6 +51,17 @@ setup_roles() {
     fi
 }
 
+# Function to setup world data
+setup_world_data() {
+    echo "🌍 Setting up world data..."
+    
+    if python manage.py populate_world_data --data-type=all; then
+        echo "✅ World data setup completed"
+    else
+        echo "⚠️  Warning: World data setup failed, but continuing..."
+    fi
+}
+
 # Function to create superadmin user
 create_superadmin() {
     echo "🔐 Creating superadmin user..."
@@ -94,6 +105,9 @@ main() {
     
     # Setup initial roles
     setup_roles
+    
+    # Setup world data
+    setup_world_data
     
     # Create superadmin user
     create_superadmin

@@ -4,6 +4,7 @@ from .models import User, UserRoles, Organization, OrganizationMember
 from django.utils import timezone
 from utils.crypto_utils import PasswordCrypto
 from django.core.exceptions import ValidationError
+from others.models import State, Country, Currency, Timezone
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -211,14 +212,28 @@ class UserProfileSerializer(serializers.ModelSerializer):
                 'address_line_1': organization_membership.organization.address_line_1,
                 'address_line_2': organization_membership.organization.address_line_2,
                 'city': organization_membership.organization.city,
-                'state': organization_membership.organization.state,
+                'state': {
+                    'uuid': organization_membership.organization.state.uuid,
+                    'name': organization_membership.organization.state.name,
+                    'code': organization_membership.organization.state.iso_code_2
+                },
                 'postal_code': organization_membership.organization.postal_code,
-                'country': organization_membership.organization.country,
+                'country': {
+                    'uuid': organization_membership.organization.country.uuid,
+                    'name': organization_membership.organization.country.name,
+                },
                 'license_number': organization_membership.organization.license_number,
                 'tax_id': organization_membership.organization.tax_id,
                 'established_date': organization_membership.organization.established_date,
-                'timezone': organization_membership.organization.timezone,
-                'currency': organization_membership.organization.currency,
+                'timezone': {
+                    'uuid': organization_membership.organization.timezone.uuid,
+                    'name': organization_membership.organization.timezone.name,
+                    'utc_offset': organization_membership.organization.timezone.utc_offset
+                },
+                'currency': {
+                    'uuid': organization_membership.organization.currency.uuid,
+                    'name': organization_membership.organization.currency.name,
+                },
                 'language': organization_membership.organization.language,
                 'is_active': organization_membership.organization.is_active,
                 'is_verified': organization_membership.organization.is_verified,
@@ -350,32 +365,40 @@ class OrganizationSerializer(serializers.ModelSerializer):
     address_line_1 = serializers.CharField(required=False)
     address_line_2 = serializers.CharField(required=False)
     city = serializers.CharField(required=False)
-    state = serializers.CharField(required=False)
+    state_uuid = serializers.UUIDField(required=False)
     postal_code = serializers.CharField(required=False)
-    country = serializers.CharField(required=False)
+    country_uuid = serializers.UUIDField(required=False)
     license_number = serializers.CharField(required=False)
     tax_id = serializers.CharField(required=False)
     established_date = serializers.DateField(required=False)
-    timezone = serializers.CharField(required=False)
-    currency = serializers.CharField(required=False)
+    timezone_uuid = serializers.UUIDField(required=False)
+    currency_uuid = serializers.UUIDField(required=False)
     language = serializers.CharField(required=False)
     
     # Field for superadmin to select primary user
     primary_user_uuid = serializers.UUIDField(required=False, write_only=True)
+
+    # only for send as response
+    state_object = serializers.SerializerMethodField()
+    country_object = serializers.SerializerMethodField()
+    timezone_object = serializers.SerializerMethodField()
+    currency_object = serializers.SerializerMethodField()
     
     class Meta:
         model = Organization
         fields = [
             'name', 'organization_type', 
             'email', 'phone', 'website',
-            'address_line_1', 'address_line_2', 'city', 'state', 
-            'postal_code', 'country',
+            'address_line_1', 'address_line_2', 'city', 'state_uuid', 
+            'postal_code', 'country_uuid',
             'license_number', 'tax_id', 'established_date',
-            'timezone', 'currency', 'language',
+            'timezone_uuid', 'currency_uuid', 'language',
             'is_active', 'is_verified', 'created_at', 'updated_at',
-            'primary_user_uuid'
+            'primary_user_uuid',
+            'state_object', 'country_object', 'timezone_object', 'currency_object'
         ]
-        read_only_fields = ['created_at', 'updated_at', 'is_active', 'is_verified']
+        read_only_fields = ['created_at', 'updated_at', 'is_active', 'is_verified',
+                            'state_object', 'country_object', 'timezone_object', 'currency_object']
 
     def validate_organization_type(self, value):
         """Validate organization type against model choices"""
@@ -385,7 +408,42 @@ class OrganizationSerializer(serializers.ModelSerializer):
                 f"Invalid organization type. Must be one of: {', '.join(valid_types)}"
             )
         return value
+    
+    def validate_state_uuid(self, value):
+        """Validate state UUID"""
+        if value:
+            try:
+                State.objects.get(uuid=value)
+            except State.DoesNotExist:
+                raise serializers.ValidationError("State not found.")
+        return value
+            
+    def validate_country_uuid(self, value):
+        """Validate country UUID"""
+        if value:
+            try:
+                Country.objects.get(uuid=value)
+            except Country.DoesNotExist:
+                raise serializers.ValidationError("Country not found.")
+        return value
 
+    def validate_timezone_uuid(self, value):
+        """Validate timezone UUID"""
+        if value:
+            try:
+                Timezone.objects.get(uuid=value)
+            except Timezone.DoesNotExist:
+                raise serializers.ValidationError("Timezone not found.")
+        return value
+    def validate_currency_uuid(self, value):
+        """Validate currency UUID"""
+        if value:
+            try:
+                Currency.objects.get(uuid=value)
+            except Currency.DoesNotExist:
+                raise serializers.ValidationError("Currency not found.")
+
+        return value
     def validate_name(self, value):
         """Check for duplicate organization names"""
         if Organization.objects.filter(name__iexact=value).exists():
@@ -452,6 +510,37 @@ class OrganizationSerializer(serializers.ModelSerializer):
         # Remove primary_user_uuid from validated_data as it's not an Organization field
         primary_user_uuid = validated_data.pop('primary_user_uuid', None)
         
+        # Handle UUID fields - convert UUIDs to actual model objects
+        state_uuid = validated_data.pop('state_uuid', None)
+        country_uuid = validated_data.pop('country_uuid', None)
+        timezone_uuid = validated_data.pop('timezone_uuid', None)
+        currency_uuid = validated_data.pop('currency_uuid', None)
+        
+        # Convert UUIDs to model objects
+        if state_uuid:
+            try:
+                validated_data['state'] = State.objects.get(uuid=state_uuid)
+            except State.DoesNotExist:
+                pass
+        
+        if country_uuid:
+            try:
+                validated_data['country'] = Country.objects.get(uuid=country_uuid)
+            except Country.DoesNotExist:
+                pass
+        
+        if timezone_uuid:
+            try:
+                validated_data['timezone'] = Timezone.objects.get(uuid=timezone_uuid)
+            except Timezone.DoesNotExist:
+                pass
+        
+        if currency_uuid:
+            try:
+                validated_data['currency'] = Currency.objects.get(uuid=currency_uuid)
+            except Currency.DoesNotExist:
+                pass
+        
         # Set audit fields
         if user:
             validated_data['created_by'] = user
@@ -494,6 +583,41 @@ class OrganizationSerializer(serializers.ModelSerializer):
         
         return organization
 
+    def get_state_object(self, obj):
+        if obj.state:
+            return {
+                'uuid': obj.state.uuid,
+                'name': obj.state.name,
+            }
+        return None
+    
+    def get_country_object(self, obj):  
+        if obj.country:
+            return {
+                'uuid': obj.country.uuid,
+                'name': obj.country.name,
+                'code': obj.country.iso_code_2,
+            }
+        return None
+    
+    def get_timezone_object(self, obj):
+        if obj.timezone:
+            return {
+                'uuid': obj.timezone.uuid,
+                'name': obj.timezone.name,
+                'utc_offset': obj.timezone.utc_offset
+            }
+        return None
+    
+    def get_currency_object(self, obj):
+        if obj.currency:
+            return {
+                'uuid': obj.currency.uuid,
+                'name': obj.currency.name,
+                'code': obj.currency.code,
+                'symbol': obj.currency.symbol,
+            }
+        return None
 
 class OrganizationMemberSerializer(serializers.ModelSerializer):
     """
@@ -540,6 +664,8 @@ class OrganizationListSerializer(serializers.ModelSerializer):
     """
     member_count = serializers.SerializerMethodField()
     user_role = serializers.SerializerMethodField()
+    country_object = serializers.SerializerMethodField()
+    state_object = serializers.SerializerMethodField()
     
     class Meta:
         model = Organization
@@ -547,7 +673,8 @@ class OrganizationListSerializer(serializers.ModelSerializer):
             'id', 'uuid', 'name', 'organization_type', 
             'city', 'state', 'country',
             'is_active', 'is_verified',
-            'member_count', 'user_role'
+            'member_count', 'user_role',
+            'country_object', 'state_object'
         ]
     
     def get_member_count(self, obj):
@@ -558,3 +685,16 @@ class OrganizationListSerializer(serializers.ModelSerializer):
         user = self.context['request'].user
         membership = obj.members.filter(user=user, is_active=True).first()
         return membership.user.role.name if membership else None 
+    
+    def get_country_object(self, obj):
+        return {
+            'uuid': obj.country.uuid,
+            'name': obj.country.name,
+            'code': obj.country.iso_code_2
+        }
+    
+    def get_state_object(self, obj):
+        return {
+            'uuid': obj.state.uuid,
+            'name': obj.state.name,
+        }

@@ -45,7 +45,7 @@ class CustomTokenObtainPairView(APIView):
                 if not serializer.is_valid():
                     return APIResponseBuilder.error(
                         message="Invalid credentials provided",
-                        errors=serializer.errors,
+                        errors="Invalid data",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
                 
@@ -185,11 +185,16 @@ class CustomTokenObtainPairView(APIView):
                 
                 # Generate unique JTI for access token
                 access_jti = str(uuid.uuid4())
+
+                organization_uuid = authenticated_user.organization_memberships.filter(is_active=True).first().organization.uuid if authenticated_user.organization_memberships.filter(is_active=True).first() else None
                 
                 # Add custom claims to access token
                 access_token['device_id'] = device.device_id
                 access_token['session_key'] = session.session_key  # Use session's generated key
                 access_token['jti'] = access_jti  # Add unique JTI for access token
+                access_token['user_uuid'] = str(authenticated_user.uuid)
+                access_token['role'] = authenticated_user.role.name
+                access_token['organization_uuid'] = str(organization_uuid) if organization_uuid else None
                 
                 # End other sessions if single-device login is enabled
                 if getattr(settings, 'DEVICE_TRACKING', {}).get('ENABLE_SINGLE_DEVICE_LOGIN', True):
@@ -282,7 +287,7 @@ class CustomTokenRefreshView(TokenRefreshView):
             if not serializer.is_valid():
                 return APIResponseBuilder.error(
                     message="Invalid refresh token",
-                    errors=serializer.errors,
+                    errors="Invalid data",
                     status_code=status.HTTP_400_BAD_REQUEST
                 )
             
@@ -414,7 +419,7 @@ class ForceLogoutAllDevicesView(APIView):
         except Exception as e:
             return APIResponseBuilder.error(
                 message="An error occurred",
-                errors={'error': str(e)},
+                errors=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
@@ -495,7 +500,7 @@ class LogoutView(APIView):
         except Exception as e:
             return APIResponseBuilder.error(
                 message="An error occurred during logout",
-                errors={'error': str(e)},
+                errors=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
@@ -587,7 +592,7 @@ class UserSessionsView(APIView):
         except Exception as e:
             return APIResponseBuilder.error(
                 message="An error occurred while fetching sessions",
-                errors={'error': str(e)},
+                errors=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
@@ -629,7 +634,7 @@ class EndSessionView(APIView):
         except Exception as e:
             return APIResponseBuilder.error(
                 message="An error occurred while ending session",
-                errors={'error': str(e)},
+                errors=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
@@ -717,7 +722,7 @@ class RegisterView(APIView):
         except Exception as e:
             logger.error(f"Error during registration for {user.email}: {str(e)}")
             return APIResponseBuilder.error(
-                errors={'error': str(e)},
+                errors=str(e),
                 message="Registration completed but there was an issue sending the verification email. Please use the resend verification option.",
                 status_code=status.HTTP_201_CREATED  # User was created successfully
             )
@@ -774,7 +779,7 @@ class ForgotPasswordView(APIView):
             })
         except Exception as e:
             logger.error(f"Error during password reset for : {str(e)}")
-            return APIResponseBuilder.error(message="Something went wrong. Please try again later. If the problem persists, please contact support.", errors=serializer.errors, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return APIResponseBuilder.error(message="Something went wrong. Please try again later. If the problem persists, please contact support.", errors=str(e), status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
     
         
 
@@ -814,7 +819,7 @@ class ResetPasswordView(APIView):
             return APIResponseBuilder.success(message="Password reset successfully. Please login with your new password.")
         except Exception as e:
             print(f"Error during password reset: {str(e)}")
-            return APIResponseBuilder.error(message="Password reset failed", errors=serializer.errors)
+            return APIResponseBuilder.error(message="Password reset failed", errors=str(e))
     
 
 class EmailVerificationView(APIView):
@@ -860,7 +865,7 @@ class EmailVerificationView(APIView):
             logger.error(f"Email verification error: {str(e)}")
             return APIResponseBuilder.error(
                 message="Email verification failed",
-                errors={'general': [str(e)]},
+                errors=str(e),
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
@@ -906,7 +911,7 @@ class ResendVerificationView(APIView):
             logger.error(f"Error resending verification email: {str(e)}")
             return APIResponseBuilder.error(
                 message="An error occurred while sending verification email",
-                errors={'general': [str(e)]},
+                errors=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
         
@@ -1032,6 +1037,6 @@ class VerifyOTPView(APIView):
             logger.error(f"Error verifying OTP: {str(e)}")
             return APIResponseBuilder.error(
                 message="Something went wrong. Please try again later. If the problem persists, please contact support.",
-                errors={'general': [str(e)]},
+                errors=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
