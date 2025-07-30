@@ -7,6 +7,15 @@ from django.core.exceptions import ValidationError
 from others.models import State, Country, Currency, Timezone
 
 
+class OptionalUUIDField(serializers.UUIDField):
+    """Custom UUID field that allows empty strings and converts them to None"""
+    
+    def to_internal_value(self, data):
+        if data == '' or data is None:
+            return None
+        return super().to_internal_value(data)
+
+
 class UserSerializer(serializers.ModelSerializer):
     """Serializer for User model"""
     role = serializers.SerializerMethodField()
@@ -359,24 +368,24 @@ class OrganizationSerializer(serializers.ModelSerializer):
     """
     name = serializers.CharField(required=True)
     organization_type = serializers.CharField(required=True)
-    email = serializers.EmailField(required=False)
-    phone = serializers.CharField(required=False)
-    website = serializers.URLField(required=False)
-    address_line_1 = serializers.CharField(required=False)
-    address_line_2 = serializers.CharField(required=False)
-    city = serializers.CharField(required=False)
-    state_uuid = serializers.UUIDField(required=False)
-    postal_code = serializers.CharField(required=False)
-    country_uuid = serializers.UUIDField(required=False)
-    license_number = serializers.CharField(required=False)
-    tax_id = serializers.CharField(required=False)
-    established_date = serializers.DateField(required=False)
-    timezone_uuid = serializers.UUIDField(required=False)
-    currency_uuid = serializers.UUIDField(required=False)
-    language = serializers.CharField(required=False)
+    email = serializers.EmailField(required=False, allow_blank=True)
+    phone = serializers.CharField(required=False, allow_blank=True)
+    website = serializers.URLField(required=False, allow_blank=True)
+    address_line_1 = serializers.CharField(required=False, allow_blank=True)
+    address_line_2 = serializers.CharField(required=False, allow_blank=True)
+    city = serializers.CharField(required=False, allow_blank=True)
+    state_uuid = OptionalUUIDField(required=False, allow_null=True)
+    postal_code = serializers.CharField(required=False, allow_blank=True)
+    country_uuid = OptionalUUIDField(required=False, allow_null=True)
+    license_number = serializers.CharField(required=False, allow_blank=True)
+    tax_id = serializers.CharField(required=False, allow_blank=True)
+    established_date = serializers.DateField(required=False, allow_null=True)
+    timezone_uuid = OptionalUUIDField(required=False, allow_null=True)
+    currency_uuid = OptionalUUIDField(required=False, allow_null=True)
+    language = serializers.CharField(required=False, allow_blank=True)
     
     # Field for superadmin to select primary user
-    primary_user_uuid = serializers.UUIDField(required=False, write_only=True)
+    primary_user_uuid = OptionalUUIDField(required=False, write_only=True, allow_null=True)
 
     # only for send as response
     state_object = serializers.SerializerMethodField()
@@ -411,7 +420,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
     
     def validate_state_uuid(self, value):
         """Validate state UUID"""
-        if value:
+        if value:  # None values are already handled by OptionalUUIDField
             try:
                 State.objects.get(uuid=value)
             except State.DoesNotExist:
@@ -420,7 +429,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
             
     def validate_country_uuid(self, value):
         """Validate country UUID"""
-        if value:
+        if value:  # None values are already handled by OptionalUUIDField
             try:
                 Country.objects.get(uuid=value)
             except Country.DoesNotExist:
@@ -429,20 +438,20 @@ class OrganizationSerializer(serializers.ModelSerializer):
 
     def validate_timezone_uuid(self, value):
         """Validate timezone UUID"""
-        if value:
+        if value:  # None values are already handled by OptionalUUIDField
             try:
                 Timezone.objects.get(uuid=value)
             except Timezone.DoesNotExist:
                 raise serializers.ValidationError("Timezone not found.")
         return value
+        
     def validate_currency_uuid(self, value):
         """Validate currency UUID"""
-        if value:
+        if value:  # None values are already handled by OptionalUUIDField
             try:
                 Currency.objects.get(uuid=value)
             except Currency.DoesNotExist:
                 raise serializers.ValidationError("Currency not found.")
-
         return value
     def validate_name(self, value):
         """Check for duplicate organization names"""
