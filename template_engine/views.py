@@ -1,0 +1,539 @@
+from rest_framework import generics, status, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.db.models import Q, Avg
+from django.db import transaction
+from utils.api_response import APIResponseBuilder
+from authentication.permissions import HasRoles
+from accounts.models import UserRoles
+from .models import (
+    Template, TemplateSection, TemplateLine, TemplateActionItem,
+    TemplateUsage, TemplateRating, TemplateLibrary, TemplateSubmission
+)
+from .serializers import (
+    TemplateSerializer, TemplateListSerializer, TemplateCreateSerializer,
+    TemplateSectionSerializer, TemplateLineSerializer,
+    TemplateActionItemSerializer,
+    TemplateUsageSerializer, TemplateRatingSerializer, TemplateRatingCreateSerializer,
+    TemplateLibrarySerializer, TemplateLibraryCreateSerializer,
+    TemplateSubmissionSerializer, TemplateSubmissionCreateSerializer
+)
+
+
+class TemplateListView(APIView):
+    """
+    List templates with filtering and role-based access
+    - All authenticated users can view global and shared templates
+    - Users can view their own templates
+    - Ordered by popularity (usage count and rating)
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+
+    def get(self, request):
+        try:
+            user = request.user
+            queryset = Template.objects.filter(is_active=True, is_deleted=False)
+
+            # Role-based filtering
+            if user.role.name == UserRoles.SUPERADMIN:
+                # Superadmin can see all templates
+                pass
+            else:
+                # Other roles see global templates, shared templates, and those in their library
+                library_template_ids = TemplateLibrary.objects.filter(user=user).values_list('template_id', flat=True)
+                
+                queryset = queryset.filter(
+                    Q(is_global=True) |
+                    Q(is_shared=True) |
+                    Q(created_by=user) |
+                    Q(id__in=library_template_ids)
+                )
+
+            # Filter by category if provided
+            category = request.query_params.get('category')
+            if category:
+                queryset = queryset.filter(category__icontains=category)
+
+            # Filter by tags if provided
+            tags = request.query_params.get('tags')
+            if tags:
+                tag_list = [tag.strip() for tag in tags.split(',')]
+                for tag in tag_list:
+                    queryset = queryset.filter(tags__icontains=tag)
+
+            # Search by name if provided
+            search = request.query_params.get('search')
+            if search:
+                queryset = queryset.filter(
+                    Q(name__icontains=search) |
+                    Q(description__icontains=search)
+                )
+
+            # Filter by scope
+            scope = request.query_params.get('scope', 'all')  # all, global, shared, personal, library
+            if scope == 'global':
+                queryset = queryset.filter(is_global=True)
+            elif scope == 'shared':
+                queryset = queryset.filter(is_shared=True)
+            elif scope == 'personal':
+                queryset = queryset.filter(created_by=user)
+            elif scope == 'library':
+                library_template_ids = TemplateLibrary.objects.filter(user=user).values_list('template_id', flat=True)
+                queryset = queryset.filter(id__in=library_template_ids)
+
+            # Ordering
+            order_by = request.query_params.get('order_by', 'popularity')
+            if order_by == 'popularity':
+                queryset = queryset.order_by('-usage_count', '-average_rating', '-created_at')
+            elif order_by == 'rating':
+                queryset = queryset.order_by('-average_rating', '-usage_count', '-created_at')
+            elif order_by == 'recent':
+                queryset = queryset.order_by('-created_at')
+            elif order_by == 'name':
+                queryset = queryset.order_by('name')
+
+            # Optimize queries
+            queryset = queryset.select_related('created_by')
+            
+            # Get total count before pagination for accurate pagination info
+            total_count = queryset.count()
+            
+            # Pagination
+            page_size = min(int(request.query_params.get('page_size', 20)), 100)
+            page = int(request.query_params.get('page', 1))
+            start = (page - 1) * page_size
+            end = start + page_size
+
+            # Apply pagination
+            paginated_queryset = queryset[start:end]
+            
+            # Now fetch the paginated templates with all prefetched relations
+            template_ids = [t.id for t in paginated_queryset]
+            if template_ids:
+                templates = Template.objects.filter(
+                    id__in=template_ids
+                ).select_related('created_by').prefetch_related(
+                    'sections__lines__action_items', 'ratings'
+                ).order_by(
+                    # Preserve the original ordering
+                    '-usage_count', '-average_rating', '-created_at'
+                )
+            else:
+                templates = []
+
+            serializer = TemplateListSerializer(templates, many=True, context={'request': request})
+
+            return APIResponseBuilder.success(
+                message="Templates fetched successfully",
+                data={
+                    'templates': serializer.data,
+                    'pagination': {
+                        'page': page,
+                        'page_size': page_size,
+                        'total_count': total_count,
+                        'total_pages': (total_count + page_size - 1) // page_size,
+                        'has_next': end < total_count,
+                        'has_previous': page > 1
+                    }
+                }
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class TemplateCreateView(APIView):
+    """
+    Create a new template
+    - All authenticated users can create templates
+    - Only superadmins can create global templates
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+
+    @transaction.atomic
+    def post(self, request):
+        try:
+            serializer = TemplateCreateSerializer(data=request.data, context={'request': request})
+            
+            if serializer.is_valid():
+                template = serializer.save()
+                
+                # Return full template details
+                response_serializer = TemplateSerializer(template, context={'request': request})
+                
+                return APIResponseBuilder.success(
+                    message="Template created successfully",
+                    data={'template': response_serializer.data},
+                    status_code=status.HTTP_201_CREATED
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class TemplateDetailView(APIView):
+    """
+    Retrieve, update, or delete a template
+    - Users can view accessible templates (global, shared, or own)
+    - Users can only update/delete their own templates (+ superadmin can do all)
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+
+    def get_template(self, uuid, user):
+        """Get template with access control"""
+        try:
+            template = Template.objects.get(uuid=uuid, is_active=True, is_deleted=False)
+            
+            # Check access permissions
+            if user.role.name == UserRoles.SUPERADMIN:
+                return template
+            
+            # Check if template is global, shared, created by user, or in user's library
+            if (template.is_global or 
+                template.is_shared or 
+                template.created_by == user or
+                TemplateLibrary.objects.filter(user=user, template=template).exists()):
+                return template
+                
+            return None
+        except Template.DoesNotExist:
+            return None
+
+    def can_modify_template(self, template, user):
+        """Check if user can modify template"""
+        if user.role.name == UserRoles.SUPERADMIN:
+            return True
+        return template.created_by == user
+
+    def get(self, request, uuid):
+        try:
+            template = self.get_template(uuid, request.user)
+            if not template:
+                return APIResponseBuilder.error(
+                    message="Template not found or access denied",
+                    status_code=status.HTTP_404_NOT_FOUND
+                )
+
+            # Get with sections, lines and action items in a single query
+            template = Template.objects.filter(uuid=uuid).prefetch_related(
+                'sections__lines__action_items'
+            ).first()
+            
+            # The TemplateSerializer will handle proper sorting by order
+            serializer = TemplateSerializer(template, context={'request': request})
+            
+            return APIResponseBuilder.success(
+                message="Template fetched successfully",
+                data={'template': serializer.data}
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+    @transaction.atomic
+    def put(self, request, uuid):
+        try:
+            template = self.get_template(uuid, request.user)
+            if not template:
+                return APIResponseBuilder.error(
+                    message="Template not found or access denied",
+                    status_code=status.HTTP_404_NOT_FOUND
+                )
+
+            if not self.can_modify_template(template, request.user):
+                return APIResponseBuilder.error(
+                    message="You don't have permission to modify this template",
+                    status_code=status.HTTP_403_FORBIDDEN
+                )
+
+            # Use the same serializer as create for consistency
+            # Use partial=True to allow partial updates
+            serializer = TemplateCreateSerializer(
+                template, 
+                data=request.data, 
+                partial=True,  # Allow partial updates
+                context={'request': request}
+            )
+            
+            if serializer.is_valid():
+                template.updated_by = request.user
+                updated_template = serializer.save()
+                
+                # Fetch the updated template with all its relations
+                updated_template = Template.objects.filter(uuid=updated_template.uuid).prefetch_related(
+                    'sections__lines__action_items'
+                ).first()
+                
+                response_serializer = TemplateSerializer(updated_template, context={'request': request})
+                
+                return APIResponseBuilder.success(
+                    message="Template updated successfully",
+                    data={'template': response_serializer.data}
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+    @transaction.atomic
+    def delete(self, request, uuid):
+        try:
+            template = self.get_template(uuid, request.user)
+            if not template:
+                return APIResponseBuilder.error(
+                    message="Template not found or access denied",
+                    status_code=status.HTTP_404_NOT_FOUND
+                )
+
+            if not self.can_modify_template(template, request.user):
+                return APIResponseBuilder.error(
+                    message="You don't have permission to delete this template",
+                    status_code=status.HTTP_403_FORBIDDEN
+                )
+
+            # Soft delete
+            template.is_deleted = True
+            template.updated_by = request.user
+            template.save()
+            
+            return APIResponseBuilder.success(
+                message="Template deleted successfully"
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+
+class TemplateRatingView(APIView):
+    """
+    Rate a template or update existing rating
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+
+    @transaction.atomic
+    def post(self, request):
+        try:
+            serializer = TemplateRatingCreateSerializer(data=request.data, context={'request': request})
+            
+            if serializer.is_valid():
+                rating = serializer.save()
+                
+                response_serializer = TemplateRatingSerializer(rating, context={'request': request})
+                
+                return APIResponseBuilder.success(
+                    message="Template rated successfully",
+                    data={'rating': response_serializer.data},
+                    status_code=status.HTTP_201_CREATED
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class TemplateSubmissionView(APIView):
+    """
+    Submit template data (when user fills out a template)
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+
+    def get(self, request):
+        """Get user's template submissions"""
+        try:
+            submissions = TemplateSubmission.objects.filter(
+                user=request.user
+            ).select_related('template').order_by('-created_at')
+
+            # Filter by completion status if provided
+            completed_only = request.query_params.get('completed_only')
+            if completed_only == 'true':
+                submissions = submissions.filter(is_completed=True)
+            elif completed_only == 'false':
+                submissions = submissions.filter(is_completed=False)
+
+            # Filter by template if provided
+            template_uuid = request.query_params.get('template_uuid')
+            if template_uuid:
+                submissions = submissions.filter(template__uuid=template_uuid)
+
+            serializer = TemplateSubmissionSerializer(submissions, many=True, context={'request': request})
+            
+            return APIResponseBuilder.success(
+                message="Template submissions fetched successfully",
+                data={'submissions': serializer.data}
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+    @transaction.atomic
+    def post(self, request):
+        """Create new template submission"""
+        try:
+            serializer = TemplateSubmissionCreateSerializer(data=request.data, context={'request': request})
+            
+            if serializer.is_valid():
+                submission = serializer.save()
+                
+                response_serializer = TemplateSubmissionSerializer(submission, context={'request': request})
+                
+                return APIResponseBuilder.success(
+                    message="Template submission created successfully",
+                    data={'submission': response_serializer.data},
+                    status_code=status.HTTP_201_CREATED
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+    @transaction.atomic
+    def put(self, request, submission_uuid):
+        """Update existing template submission"""
+        try:
+            submission = get_object_or_404(
+                TemplateSubmission,
+                uuid=submission_uuid,
+                user=request.user
+            )
+            
+            serializer = TemplateSubmissionSerializer(
+                submission,
+                data=request.data,
+                partial=True,
+                context={'request': request}
+            )
+            
+            if serializer.is_valid():
+                # Mark as completed if requested
+                if request.data.get('is_completed') and not submission.is_completed:
+                    submission.completed_at = timezone.now()
+                
+                updated_submission = serializer.save()
+                
+                return APIResponseBuilder.success(
+                    message="Template submission updated successfully",
+                    data={'submission': TemplateSubmissionSerializer(updated_submission, context={'request': request}).data}
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class TemplateStatsView(APIView):
+    """
+    Get template statistics for analytics
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+
+    def get(self, request):
+        try:
+            user = request.user
+            
+            # Get user-specific stats
+            user_templates_count = Template.objects.filter(
+                created_by=user,
+                is_active=True,
+                is_deleted=False
+            ).count()
+            
+            user_library_count = TemplateLibrary.objects.filter(user=user).count()
+            
+            user_submissions_count = TemplateSubmission.objects.filter(user=user).count()
+            
+            user_ratings_given = TemplateRating.objects.filter(user=user).count()
+            
+            # Global stats (if superadmin)
+            global_stats = {}
+            if user.role.name == UserRoles.SUPERADMIN:
+                global_stats = {
+                    'total_templates': Template.objects.filter(is_active=True, is_deleted=False).count(),
+                    'total_global_templates': Template.objects.filter(is_global=True, is_active=True, is_deleted=False).count(),
+                    'total_submissions': TemplateSubmission.objects.count(),
+                    'total_ratings': TemplateRating.objects.count(),
+                    'average_template_rating': TemplateRating.objects.aggregate(avg=Avg('rating'))['avg'] or 0
+                }
+            
+            return APIResponseBuilder.success(
+                message="Template statistics fetched successfully",
+                data={
+                    'user_stats': {
+                        'templates_created': user_templates_count,
+                        'library_size': user_library_count,
+                        'submissions_made': user_submissions_count,
+                        'ratings_given': user_ratings_given
+                    },
+                    'global_stats': global_stats
+                }
+            )
+
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
