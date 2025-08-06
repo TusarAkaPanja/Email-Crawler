@@ -146,19 +146,20 @@ CUSTOM_COMPONENT_CHOICES = [
     ('nurses_list', 'Nurses List'),
 ]
     
-class TemplateSectionField(models.Model):
+class TemplateActionItem(models.Model):
     id = models.AutoField(primary_key=True)
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
-    line = models.ForeignKey(TemplateLine, on_delete=models.CASCADE, related_name='fields')  # Changed from section to line
-    label = models.CharField(max_length=255)
-    field_type = models.CharField(max_length=255, choices=FIELD_TYPE_CHOICES, default='text')
-    field_options = models.JSONField(default=dict, blank=True, null=True)
-    custom_component = models.CharField(max_length=255, choices=CUSTOM_COMPONENT_CHOICES, blank=True, null=True)
-    custom_component_options = models.JSONField(default=dict, blank=True, null=True)
-    placeholder_text = models.CharField(max_length=255, blank=True, null=True)
-    help_text = models.TextField(blank=True, null=True)
-    default_value = models.TextField(blank=True, null=True)
-    validation_rules = models.JSONField(default=dict, blank=True)  # For field validation
+    line = models.ForeignKey(TemplateLine, on_delete=models.CASCADE, related_name='action_items')  # Changed from section to line
+    label = models.CharField(max_length=255, blank=True, null=True)  # Label for the action item
+    action_type = models.CharField(max_length=255, choices=FIELD_TYPE_CHOICES, default='text')
+    action_options = models.JSONField(default=list, blank=True, null=True)
+    action_component = models.CharField(max_length=255, choices=CUSTOM_COMPONENT_CHOICES, blank=True, null=True)
+    is_other_option = models.BooleanField(default=False)
+    other_option_text = models.CharField(max_length=255, blank=True, null=True)
+    action_placeholder_text = models.CharField(max_length=255, blank=True, null=True)
+    action_help_text = models.TextField(blank=True, null=True)
+    action_default_value = models.TextField(blank=True, null=True)
+    action_validation_rules = models.JSONField(default=dict, blank=True)  # For field validation
     is_required = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     order = models.IntegerField(default=0)  # Order within the line (left to right)
@@ -169,12 +170,11 @@ class TemplateSectionField(models.Model):
     updated_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='updated_template_section_fields')
 
     class Meta:
-        verbose_name = 'Template Section Field'
-        verbose_name_plural = 'Template Section Fields'
-        db_table = 'template_section_fields'
+        verbose_name = 'Template Action Item'
+        verbose_name_plural = 'Template Action Items'
+        db_table = 'template_action_items'
         indexes = [
-            models.Index(fields=['label']),
-            models.Index(fields=['field_type']),
+            models.Index(fields=['action_type']),
             models.Index(fields=['order']),
             models.Index(fields=['is_active']),
             models.Index(fields=['line', 'order']),
@@ -182,7 +182,8 @@ class TemplateSectionField(models.Model):
         ordering = ['order']
     
     def __str__(self):
-        return f"{self.label} ({self.uuid})"
+        label_display = self.label if self.label else f"{self.action_type} action"
+        return f"{label_display} ({self.uuid})"
     
     def save(self, *args, **kwargs):
         if not self.uuid:
@@ -297,6 +298,7 @@ class TemplateSubmission(models.Model):
     template = models.ForeignKey(Template, on_delete=models.CASCADE, related_name='submissions')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='template_submissions')
     submission_data = models.JSONField(default=dict) 
+    patient_id = models.CharField(max_length=255, blank=True, null=True)  # ID for associating with patient records
     session_id = models.ForeignKey(UserSession, on_delete=models.CASCADE, related_name='template_submissions')
     is_completed = models.BooleanField(default=False)
     completed_at = models.DateTimeField(blank=True, null=True)
@@ -323,3 +325,136 @@ class TemplateSubmission(models.Model):
             self.uuid = uuid.uuid4()
         super().save(*args, **kwargs)
 
+
+
+# create object sample to create template
+"""
+ order = models.IntegerField(default=0)  # Order within the section
+    is_active = models.BooleanField(default=True)
+    layout = models.CharField(
+        max_length=50, 
+        choices=[
+            ('horizontal', 'Horizontal Layout'),
+            ('vertical', 'Vertical Layout'),
+            ('grid', 'Grid Layout')
+        ],
+        default='horizontal'
+    )  # How fields are arranged in this line
+    width_distribution = models.JSONField(default=list, blank=True)  # Width percentages for each field
+{
+    "name": "Template 1",
+    "description": "This is a template for a form",
+    "sections": [
+        {
+            "name": "Section 1",
+            "description": "This is a section for a form",
+            "order": 1,
+            "lines": [
+                {
+                    "label": "Your Name",
+                    "description": "Enter your name",
+                    "order": 1,
+                    "is_active": true,
+                    "layout": "horizontal",
+                    "width_distribution": [25, 25, 25, 25],
+                    "action_items": [
+                        {
+                            "action_type": "text",
+                            "action_options": [],
+                            "action_component": "",
+                            "action_placeholder_text": "Enter your name",
+                            "action_help_text": "This is a help text",
+                            "action_default_value": "John Doe",
+                            "action_validation_rules": {},
+                            "is_required": true,
+                            "order": 1,
+                            "width_percentage": 25,
+                        }
+                    ]
+                },
+                {
+                    "label": "Your Age",
+                    "description": "Enter your age",
+                    "order": 2,
+                    "is_active": true,
+                    "layout": "horizontal",
+                    "width_distribution": [25, 25, 25, 25],
+                    "action_items": [
+                        {
+                            "action_type": "number",
+                            "action_options": [],
+                            "action_component": "",
+                            "action_placeholder_text": "Enter your age",
+                            "action_help_text": "This is a help text",
+                            "action_default_value": "25",
+                            "action_validation_rules": {},
+                            "is_required": true,
+                            "order": 1,
+                            "width_percentage": 25,
+                        }
+                    ]
+                },
+                {
+                    "label": "Your Gender",
+                    "description": "Select your gender",
+                    "order": 3,
+                    "is_active": true,
+                    "layout": "horizontal",
+                    "width_distribution": [25, 25, 25, 25],
+                    "action_items": [
+                        {
+                            "action_type": "select",
+                            "action_options": ["Male", "Female"],
+                            "action_placeholder_text": "Select your gender",
+                            "is_other_option": true,
+                            "other_option_text": "Other",
+                            "action_help_text": "This is a help text",
+                            "action_default_value": "Male",
+                            "action_validation_rules": {},
+                            "is_required": true,
+                            "order": 1,
+                            "width_percentage": 25,
+                        }
+                    ]
+                },
+                {
+                    "label": "Pain in which tooth",
+                    "description": "Select the tooth that is in pain",
+                    "order": 4,
+                    "is_active": true,
+                    "layout": "horizontal",
+                    "width_distribution": [25, 25, 25, 25],
+                    "action_items": [
+                        {
+                            "action_type": "custom",
+                            "action_component": "teeth_chart",
+                            "action_placeholder_text": "Select the tooth that is in pain",
+                            "is_other_option": true,
+                            "other_option_text": "Other",
+                            "action_help_text": "This is a help text",
+                            "action_default_value": "1",
+                            "action_validation_rules": {},
+                            "is_required": true,
+                            "order": 1,
+                            "width_percentage": 25,
+                        },
+                        {
+                            "action_type": "custom",
+                            "action_component": "anesthesia_list",
+                            "action_placeholder_text": "Select the anesthesia",
+                            "is_other_option": true,
+                            "other_option_text": "Other",
+                            "action_help_text": "This is a help text",
+                            "action_default_value": "1",
+                            "action_validation_rules": {},
+                            "is_required": true,
+                            "order": 2,
+                            "width_percentage": 25,
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}
+"""

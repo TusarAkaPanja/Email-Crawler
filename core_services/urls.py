@@ -5,7 +5,7 @@ from django.conf.urls.static import static
 urlpatterns = [
     path('api/auth/', include('authentication.urls')),
     path('api/accounts/', include('accounts.urls')),
-    path('api/templates/', include('template_engine.urls')),
+    path('api/template-engine/', include('template_engine.urls')),
     path('api/others/', include('others.urls')),
 ]
 

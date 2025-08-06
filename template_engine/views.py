@@ -9,13 +9,13 @@ from utils.api_response import APIResponseBuilder
 from authentication.permissions import HasRoles
 from accounts.models import UserRoles
 from .models import (
-    Template, TemplateSection, TemplateLine, TemplateSectionField,
+    Template, TemplateSection, TemplateLine, TemplateActionItem,
     TemplateUsage, TemplateRating, TemplateLibrary, TemplateSubmission
 )
 from .serializers import (
     TemplateSerializer, TemplateListSerializer, TemplateCreateSerializer,
     TemplateSectionSerializer, TemplateLineSerializer,
-    TemplateSectionFieldSerializer,
+    TemplateActionItemSerializer,
     TemplateUsageSerializer, TemplateRatingSerializer, TemplateRatingCreateSerializer,
     TemplateLibrarySerializer, TemplateLibraryCreateSerializer,
     TemplateSubmissionSerializer, TemplateSubmissionCreateSerializer
@@ -90,18 +90,33 @@ class TemplateListView(APIView):
                 queryset = queryset.order_by('name')
 
             # Optimize queries
-            queryset = queryset.select_related('created_by').prefetch_related(
-                'sections__lines__fields', 'ratings'
-            )
-
+            queryset = queryset.select_related('created_by')
+            
+            # Get total count before pagination for accurate pagination info
+            total_count = queryset.count()
+            
             # Pagination
             page_size = min(int(request.query_params.get('page_size', 20)), 100)
             page = int(request.query_params.get('page', 1))
             start = (page - 1) * page_size
             end = start + page_size
 
-            total_count = queryset.count()
-            templates = queryset[start:end]
+            # Apply pagination
+            paginated_queryset = queryset[start:end]
+            
+            # Now fetch the paginated templates with all prefetched relations
+            template_ids = [t.id for t in paginated_queryset]
+            if template_ids:
+                templates = Template.objects.filter(
+                    id__in=template_ids
+                ).select_related('created_by').prefetch_related(
+                    'sections__lines__action_items', 'ratings'
+                ).order_by(
+                    # Preserve the original ordering
+                    '-usage_count', '-average_rating', '-created_at'
+                )
+            else:
+                templates = []
 
             serializer = TemplateListSerializer(templates, many=True, context={'request': request})
 
@@ -206,6 +221,12 @@ class TemplateDetailView(APIView):
                     status_code=status.HTTP_404_NOT_FOUND
                 )
 
+            # Get with sections, lines and action items in a single query
+            template = Template.objects.filter(uuid=uuid).prefetch_related(
+                'sections__lines__action_items'
+            ).first()
+            
+            # The TemplateSerializer will handle proper sorting by order
             serializer = TemplateSerializer(template, context={'request': request})
             
             return APIResponseBuilder.success(
@@ -235,16 +256,23 @@ class TemplateDetailView(APIView):
                     status_code=status.HTTP_403_FORBIDDEN
                 )
 
+            # Use the same serializer as create for consistency
+            # Use partial=True to allow partial updates
             serializer = TemplateCreateSerializer(
                 template, 
                 data=request.data, 
-                partial=True,
+                partial=True,  # Allow partial updates
                 context={'request': request}
             )
             
             if serializer.is_valid():
                 template.updated_by = request.user
                 updated_template = serializer.save()
+                
+                # Fetch the updated template with all its relations
+                updated_template = Template.objects.filter(uuid=updated_template.uuid).prefetch_related(
+                    'sections__lines__action_items'
+                ).first()
                 
                 response_serializer = TemplateSerializer(updated_template, context={'request': request})
                 

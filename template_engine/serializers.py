@@ -2,38 +2,47 @@ from rest_framework import serializers
 from django.db.models import Avg, Count
 from django.utils import timezone
 from .models import (
-    Template, TemplateSection, TemplateLine, TemplateSectionField, 
+    Template, TemplateSection, TemplateLine, TemplateActionItem, 
     TemplateUsage, TemplateRating, TemplateLibrary, TemplateSubmission,
     FIELD_TYPE_CHOICES, CUSTOM_COMPONENT_CHOICES
 )
 from accounts.models import User, UserRoles
 
 
-class TemplateSectionFieldSerializer(serializers.ModelSerializer):
-    """Serializer for template section fields"""
+def get_user_full_name(user):
+    """Helper function to get user's full name or username as fallback"""
+    if not user:
+        return None
+    if hasattr(user, 'first_name') and hasattr(user, 'last_name') and user.first_name and user.last_name:
+        return f"{user.first_name} {user.last_name}"
+    return user.username
+
+class TemplateActionItemSerializer(serializers.ModelSerializer):
+    """Serializer for template action items"""
     
     class Meta:
-        model = TemplateSectionField
+        model = TemplateActionItem
         fields = [
-            'uuid', 'label', 'field_type', 'field_options', 'custom_component',
-            'placeholder_text', 'help_text', 'default_value', 'validation_rules',
+            'uuid', 'label', 'action_type', 'action_options', 'action_component',
+            'is_other_option', 'other_option_text', 'action_placeholder_text', 'action_help_text', 
+            'action_default_value', 'action_validation_rules',
             'is_required', 'is_active', 'order', 'width_percentage', 'created_at', 'updated_at'
         ]
         read_only_fields = ['uuid', 'created_at', 'updated_at']
 
-    def validate_field_type(self, value):
+    def validate_action_type(self, value):
         """Validate field type is in allowed choices"""
         valid_types = [choice[0] for choice in FIELD_TYPE_CHOICES]
         if value not in valid_types:
-            raise serializers.ValidationError(f"Invalid field type. Must be one of: {valid_types}")
+            raise serializers.ValidationError(f"Invalid action type. Must be one of: {valid_types}")
         return value
 
-    def validate_custom_component(self, value):
+    def validate_action_component(self, value):
         """Validate custom component is in allowed choices when provided"""
         if value:
             valid_components = [choice[0] for choice in CUSTOM_COMPONENT_CHOICES]
             if value not in valid_components:
-                raise serializers.ValidationError(f"Invalid custom component. Must be one of: {valid_components}")
+                raise serializers.ValidationError(f"Invalid action component. Must be one of: {valid_components}")
         return value
 
     def validate_width_percentage(self, value):
@@ -44,49 +53,54 @@ class TemplateSectionFieldSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         """Cross-field validation"""
-        field_type = attrs.get('field_type')
-        custom_component = attrs.get('custom_component')
+        action_type = attrs.get('action_type')
+        action_component = attrs.get('action_component')
         
-        # If field_type is 'custom', custom_component must be provided
-        if field_type == 'custom' and not custom_component:
-            raise serializers.ValidationError("Custom component is required when field type is 'custom'")
+        # If action_type is 'custom', action_component must be provided
+        if action_type == 'custom' and not action_component:
+            raise serializers.ValidationError("Action component is required when action type is 'custom'")
         
-        # If field_type is not 'custom', custom_component should not be provided
-        if field_type != 'custom' and custom_component:
-            raise serializers.ValidationError("Custom component should only be provided when field type is 'custom'")
+        # If action_type is not 'custom', action_component should not be provided
+        if action_type != 'custom' and action_component:
+            raise serializers.ValidationError("Action component should only be provided when action type is 'custom'")
         
         return attrs
 
 
 class TemplateLineSerializer(serializers.ModelSerializer):
     """Serializer for template lines"""
-    fields = TemplateSectionFieldSerializer(many=True, read_only=True)
-    field_count = serializers.SerializerMethodField()
+    action_items = serializers.SerializerMethodField()
+    action_item_count = serializers.SerializerMethodField()
     
     class Meta:
         model = TemplateLine
         fields = [
             'uuid', 'label', 'order', 'is_active', 'layout', 'width_distribution',
-            'fields', 'field_count', 'created_at', 'updated_at'
+            'action_items', 'action_item_count', 'created_at', 'updated_at'
         ]
         read_only_fields = ['uuid', 'created_at', 'updated_at']
 
-    def get_field_count(self, obj):
-        """Get the count of active fields in this line"""
-        return obj.fields.filter(is_active=True).count()
+    def get_action_item_count(self, obj):
+        """Get the count of active action items in this line"""
+        return obj.action_items.filter(is_active=True).count()
+        
+    def get_action_items(self, obj):
+        """Get action items sorted by order"""
+        action_items = obj.action_items.filter(is_active=True).order_by('order')
+        return TemplateActionItemSerializer(action_items, many=True, context=self.context).data
 
 
 class TemplateSectionSerializer(serializers.ModelSerializer):
     """Serializer for template sections"""
-    lines = TemplateLineSerializer(many=True, read_only=True)
+    lines = serializers.SerializerMethodField()
     line_count = serializers.SerializerMethodField()
-    field_count = serializers.SerializerMethodField()
+    action_item_count = serializers.SerializerMethodField()
     
     class Meta:
         model = TemplateSection
         fields = [
             'uuid', 'name', 'order', 'is_active', 'description',
-            'lines', 'line_count', 'field_count', 'created_at', 'updated_at'
+            'lines', 'line_count', 'action_item_count', 'created_at', 'updated_at'
         ]
         read_only_fields = ['uuid', 'created_at', 'updated_at']
 
@@ -94,22 +108,27 @@ class TemplateSectionSerializer(serializers.ModelSerializer):
         """Get the count of active lines in this section"""
         return obj.lines.filter(is_active=True).count()
 
-    def get_field_count(self, obj):
-        """Get the total count of active fields across all lines in this section"""
-        return TemplateSectionField.objects.filter(
+    def get_action_item_count(self, obj):
+        """Get the total count of active action items across all lines in this section"""
+        return TemplateActionItem.objects.filter(
             line__section=obj,
             line__is_active=True,
             is_active=True
         ).count()
+    
+    def get_lines(self, obj):
+        """Get lines sorted by order"""
+        lines = obj.lines.filter(is_active=True).order_by('order')
+        return TemplateLineSerializer(lines, many=True, context=self.context).data
 
 
 class TemplateSerializer(serializers.ModelSerializer):
     """Serializer for templates with comprehensive details"""
-    sections = TemplateSectionSerializer(many=True, read_only=True)
+    sections = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
     section_count = serializers.SerializerMethodField()
     line_count = serializers.SerializerMethodField()
-    field_count = serializers.SerializerMethodField()
+    action_item_count = serializers.SerializerMethodField()
     average_rating = serializers.DecimalField(max_digits=3, decimal_places=2, read_only=True)
     rating_count = serializers.SerializerMethodField()
     is_in_user_library = serializers.SerializerMethodField()
@@ -120,7 +139,7 @@ class TemplateSerializer(serializers.ModelSerializer):
         fields = [
             'uuid', 'name', 'is_active', 'is_deleted', 'is_global', 'is_shared',
             'category', 'tags', 'usage_count', 'average_rating', 'description',
-            'sections', 'created_by_name', 'section_count', 'line_count', 'field_count',
+            'sections', 'created_by_name', 'section_count', 'line_count', 'action_item_count',
             'rating_count', 'is_in_user_library', 'user_rating',
             'created_at', 'updated_at'
         ]
@@ -128,7 +147,7 @@ class TemplateSerializer(serializers.ModelSerializer):
 
     def get_created_by_name(self, obj):
         """Get the full name of the creator"""
-        return obj.created_by.get_full_name() if obj.created_by else None
+        return get_user_full_name(obj.created_by)
 
     def get_section_count(self, obj):
         """Get the count of active sections"""
@@ -142,14 +161,19 @@ class TemplateSerializer(serializers.ModelSerializer):
             is_active=True
         ).count()
 
-    def get_field_count(self, obj):
-        """Get the total count of active fields across all sections and lines"""
-        return TemplateSectionField.objects.filter(
+    def get_action_item_count(self, obj):
+        """Get the total count of active action items across all sections and lines"""
+        return TemplateActionItem.objects.filter(
             line__section__template=obj,
             line__section__is_active=True,
             line__is_active=True,
             is_active=True
         ).count()
+    
+    def get_sections(self, obj):
+        """Get sections sorted by order"""
+        sections = obj.sections.filter(is_active=True).order_by('order')
+        return TemplateSectionSerializer(sections, many=True, context=self.context).data
 
     def get_rating_count(self, obj):
         """Get the count of ratings for this template"""
@@ -184,20 +208,20 @@ class TemplateListSerializer(TemplateSerializer):
         fields = [
             'uuid', 'name', 'is_global', 'category', 'tags', 'usage_count',
             'average_rating', 'description', 'created_by_name', 'section_count',
-            'line_count', 'field_count', 'rating_count', 'is_in_user_library', 'user_rating',
+            'line_count', 'action_item_count', 'rating_count', 'is_in_user_library', 'user_rating',
             'created_at', 'updated_at'
         ]
 
 
 class TemplateCreateSerializer(serializers.ModelSerializer):
     """
-    Enhanced serializer for creating complete templates with sections, lines, and fields in one call
+    Enhanced serializer for creating complete templates with sections, lines, and action items in one call
     """
     sections = serializers.ListField(
         child=serializers.DictField(),
         required=False,
         write_only=True,
-        help_text="List of sections with their lines and fields to create"
+        help_text="List of sections with their lines and action items to create"
     )
     
     class Meta:
@@ -242,6 +266,23 @@ class TemplateCreateSerializer(serializers.ModelSerializer):
         if len(value) > 20:
             raise serializers.ValidationError("Maximum 20 sections allowed per template")
         
+        # Check for duplicate UUIDs in sections
+        section_uuids = [section.get('uuid') for section in value if section.get('uuid')]
+        if len(section_uuids) != len(set(section_uuids)):
+            raise serializers.ValidationError("Duplicate section UUIDs found. Each section UUID must be unique.")
+        
+        # Check for duplicate order numbers in sections
+        section_orders = []
+        for section in value:
+            if 'order' in section:
+                order = section.get('order')
+                if order < 1:
+                    raise serializers.ValidationError(f"Section order must be greater than or equal to 1, found {order}")
+                section_orders.append(order)
+        
+        if len(section_orders) != len(set(section_orders)):
+            raise serializers.ValidationError("Duplicate section order numbers found. Each section must have a unique order.")
+        
         for i, section in enumerate(value):
             # Validate section structure
             if not isinstance(section, dict):
@@ -254,6 +295,10 @@ class TemplateCreateSerializer(serializers.ModelSerializer):
             if len(section['name'].strip()) < 2:
                 raise serializers.ValidationError(f"Section {i+1} name must be at least 2 characters long")
             
+            # Set default order if not provided
+            if 'order' not in section:
+                section['order'] = i + 1  # Start from 1
+            
             # Validate lines if provided
             if 'lines' in section:
                 if not isinstance(section['lines'], list):
@@ -262,7 +307,28 @@ class TemplateCreateSerializer(serializers.ModelSerializer):
                 if len(section['lines']) > 100:
                     raise serializers.ValidationError(f"Section {i+1} can have maximum 100 lines")
                 
+                # Check for duplicate UUIDs in lines
+                line_uuids = [line.get('uuid') for line in section['lines'] if line.get('uuid')]
+                if len(line_uuids) != len(set(line_uuids)):
+                    raise serializers.ValidationError(f"Duplicate line UUIDs found in section {i+1}. Each line UUID must be unique.")
+                
+                # Check for duplicate order numbers in lines
+                line_orders = []
+                for line in section['lines']:
+                    if 'order' in line:
+                        order = line.get('order')
+                        if order < 1:
+                            raise serializers.ValidationError(f"Line order in section {i+1} must be greater than or equal to 1, found {order}")
+                        line_orders.append(order)
+                
+                if len(line_orders) != len(set(line_orders)):
+                    raise serializers.ValidationError(f"Duplicate line order numbers found in section {i+1}. Each line must have a unique order.")
+                
                 for j, line in enumerate(section['lines']):
+                    # Set default order if not provided
+                    if 'order' not in line:
+                        line['order'] = j + 1  # Start from 1
+                    
                     self._validate_line_structure(line, i+1, j+1)
         
         return value
@@ -272,82 +338,93 @@ class TemplateCreateSerializer(serializers.ModelSerializer):
         if not isinstance(line, dict):
             raise serializers.ValidationError(f"Section {section_num}, Line {line_num} must be an object")
         
-        # Validate fields if provided
-        if 'fields' in line:
-            if not isinstance(line['fields'], list):
-                raise serializers.ValidationError(f"Section {section_num}, Line {line_num} fields must be a list")
+        # Validate action_items if provided
+        if 'action_items' in line:
+            if not isinstance(line['action_items'], list):
+                raise serializers.ValidationError(f"Section {section_num}, Line {line_num} action_items must be a list")
             
-            if len(line['fields']) > 10:
-                raise serializers.ValidationError(f"Section {section_num}, Line {line_num} can have maximum 10 fields")
+            if len(line['action_items']) > 10:
+                raise serializers.ValidationError(f"Section {section_num}, Line {line_num} can have maximum 10 action items")
+            
+            # Check for duplicate UUIDs in action items
+            action_item_uuids = [item.get('uuid') for item in line['action_items'] if item.get('uuid')]
+            if len(action_item_uuids) != len(set(action_item_uuids)):
+                raise serializers.ValidationError(f"Duplicate action item UUIDs found in section {section_num}, line {line_num}. Each action item UUID must be unique.")
+            
+            # Check for duplicate order numbers in action items
+            action_item_orders = []
+            for action_item in line['action_items']:
+                if 'order' in action_item:
+                    order = action_item.get('order')
+                    if order < 1:
+                        raise serializers.ValidationError(f"Action item order in section {section_num}, line {line_num} must be greater than or equal to 1, found {order}")
+                    action_item_orders.append(order)
+            
+            if len(action_item_orders) != len(set(action_item_orders)):
+                raise serializers.ValidationError(f"Duplicate action item order numbers found in section {section_num}, line {line_num}. Each action item must have a unique order.")
             
             total_width = 0
-            for k, field in enumerate(line['fields']):
-                self._validate_field_structure(field, section_num, line_num, k+1)
+            for k, action_item in enumerate(line['action_items']):
+                # Set default order if not provided
+                if 'order' not in action_item:
+                    action_item['order'] = k + 1  # Start from 1
+                
+                self._validate_action_item_structure(action_item, section_num, line_num, k+1)
                 # Check width percentage
-                width = field.get('width_percentage', 25)
+                width = action_item.get('width_percentage', 25)
                 total_width += width
             
             # Validate total width doesn't exceed 100%
             if total_width > 100:
                 raise serializers.ValidationError(
-                    f"Section {section_num}, Line {line_num} total field widths ({total_width}%) exceed 100%"
+                    f"Section {section_num}, Line {line_num} total action item widths ({total_width}%) exceed 100%"
                 )
 
-    def _validate_field_structure(self, field, section_num, line_num, field_num):
-        """Validate individual field structure"""
-        if not isinstance(field, dict):
-            raise serializers.ValidationError(f"Section {section_num}, Line {line_num}, Field {field_num} must be an object")
+    def _validate_action_item_structure(self, action_item, section_num, line_num, action_item_num):
+        """Validate individual action item structure"""
+        if not isinstance(action_item, dict):
+            raise serializers.ValidationError(f"Section {section_num}, Line {line_num}, Action Item {action_item_num} must be an object")
         
-        # Required field properties
-        required_fields = ['label', 'field_type']
+        # Required action item properties
+        required_fields = ['action_type']
         for req_field in required_fields:
-            if req_field not in field:
+            if req_field not in action_item:
                 raise serializers.ValidationError(
-                    f"Section {section_num}, Line {line_num}, Field {field_num} must have '{req_field}' property"
+                    f"Section {section_num}, Line {line_num}, Action Item {action_item_num} must have '{req_field}' property"
                 )
         
-        # Validate field type
+        # Validate action type
         valid_types = [choice[0] for choice in FIELD_TYPE_CHOICES]
-        if field['field_type'] not in valid_types:
+        if action_item['action_type'] not in valid_types:
             raise serializers.ValidationError(
-                f"Section {section_num}, Line {line_num}, Field {field_num} has invalid field_type. Must be one of: {valid_types}"
-            )
-        
-        # Validate label
-        if len(field['label'].strip()) < 1:
-            raise serializers.ValidationError(
-                f"Section {section_num}, Line {line_num}, Field {field_num} label cannot be empty"
+                f"Section {section_num}, Line {line_num}, Action Item {action_item_num} has invalid action_type. Must be one of: {valid_types}"
             )
         
         # Validate width percentage
-        width = field.get('width_percentage', 25)
+        width = action_item.get('width_percentage', 25)
         if not isinstance(width, int) or not 1 <= width <= 100:
             raise serializers.ValidationError(
-                f"Section {section_num}, Line {line_num}, Field {field_num} width_percentage must be between 1 and 100"
+                f"Section {section_num}, Line {line_num}, Action Item {action_item_num} width_percentage must be between 1 and 100"
             )
         
-        # Validate custom component if field_type is custom
-        if field['field_type'] == 'custom':
-            if 'custom_component' not in field:
+        # Validate custom component if action_type is custom
+        if action_item['action_type'] == 'custom':
+            if 'action_component' not in action_item:
                 raise serializers.ValidationError(
-                    f"Section {section_num}, Line {line_num}, Field {field_num} of type 'custom' must specify 'custom_component'"
+                    f"Section {section_num}, Line {line_num}, Action Item {action_item_num} of type 'custom' must specify 'action_component'"
                 )
             valid_components = [choice[0] for choice in CUSTOM_COMPONENT_CHOICES]
-            if field['custom_component'] not in valid_components:
+            if action_item['action_component'] not in valid_components:
                 raise serializers.ValidationError(
-                    f"Section {section_num}, Line {line_num}, Field {field_num} has invalid custom_component. Must be one of: {valid_components}"
+                    f"Section {section_num}, Line {line_num}, Action Item {action_item_num} has invalid action_component. Must be one of: {valid_components}"
                 )
         
         # Validate choice fields have options
-        if field['field_type'] in ['select', 'multiselect', 'radio']:
-            field_options = field.get('field_options', {})
-            if not field_options.get('choices'):
+        if action_item['action_type'] in ['select', 'multiselect', 'radio']:
+            action_options = action_item.get('action_options', [])
+            if not action_options or len(action_options) < 2:
                 raise serializers.ValidationError(
-                    f"Section {section_num}, Line {line_num}, Field {field_num} of type '{field['field_type']}' must have 'choices' in field_options"
-                )
-            if not isinstance(field_options['choices'], list) or len(field_options['choices']) < 2:
-                raise serializers.ValidationError(
-                    f"Section {section_num}, Line {line_num}, Field {field_num} must have at least 2 choices"
+                    f"Section {section_num}, Line {line_num}, Action Item {action_item_num} of type '{action_item['action_type']}' must have at least 2 options in action_options"
                 )
 
     def create(self, validated_data):
@@ -361,7 +438,7 @@ class TemplateCreateSerializer(serializers.ModelSerializer):
             **validated_data
         )
         
-        # Create sections, lines, and fields if provided
+        # Create sections, lines, and action items if provided
         for section_data in sections_data:
             lines_data = section_data.pop('lines', [])
             
@@ -378,7 +455,7 @@ class TemplateCreateSerializer(serializers.ModelSerializer):
             
             # Create lines for this section
             for line_data in lines_data:
-                fields_data = line_data.pop('fields', [])
+                action_items_data = line_data.pop('action_items', [])
                 
                 # Set default values for line
                 line_data.setdefault('order', 0)
@@ -392,40 +469,213 @@ class TemplateCreateSerializer(serializers.ModelSerializer):
                     **line_data
                 )
                 
-                # Create fields for this line
-                for field_data in fields_data:
-                    # Set default values for field
-                    field_data.setdefault('order', 0)
-                    field_data.setdefault('is_active', True)
-                    field_data.setdefault('is_required', False)
-                    field_data.setdefault('field_options', {})
-                    field_data.setdefault('width_percentage', 25)
+                # Create action items for this line
+                for action_item_data in action_items_data:
+                    # Set default values for action item
+                    action_item_data.setdefault('order', 0)
+                    action_item_data.setdefault('is_active', True)
+                    action_item_data.setdefault('is_required', False)
+                    action_item_data.setdefault('action_validation_rules', {})
+                    action_item_data.setdefault('width_percentage', 25)
                     
-                    TemplateSectionField.objects.create(
+                    TemplateActionItem.objects.create(
                         line=line,
                         created_by=user,
                         updated_by=user,
-                        **field_data
+                        **action_item_data
                     )
         
         return template
+
+    def update(self, instance, validated_data):
+        # If sections data is not provided, only update template fields
+        sections_data = validated_data.pop('sections', None)
+        user = self.context['request'].user
+        
+        # Update template fields
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        
+        instance.updated_by = user
+        instance.save()
+        
+        # If sections data is provided, update sections
+        if sections_data is not None:
+            # First, get all existing sections to track updates and deletions
+            existing_sections = {str(section.uuid): section for section in instance.sections.all()}
+            updated_section_uuids = []
+            
+            # Track used order numbers to prevent duplicates
+            used_orders = set()
+            
+            # Process each section
+            for section_index, section_data in enumerate(sections_data):
+                section_uuid = section_data.pop('uuid', None)
+                lines_data = section_data.pop('lines', [])
+                
+                # Ensure order starts from 1 and is unique
+                order = section_data.get('order', section_index + 1)
+                if order < 1:
+                    order = section_index + 1
+                
+                # Find next available order if duplicate
+                while order in used_orders:
+                    order += 1
+                
+                used_orders.add(order)
+                section_data['order'] = order
+                
+                if section_uuid and section_uuid in existing_sections:
+                    # Update existing section
+                    section = existing_sections[section_uuid]
+                    for attr, value in section_data.items():
+                        setattr(section, attr, value)
+                    section.updated_by = user
+                    section.save()
+                    updated_section_uuids.append(section_uuid)
+                else:
+                    # Create new section
+                    section_data.setdefault('is_active', True)
+                    section = TemplateSection.objects.create(
+                        template=instance,
+                        created_by=user,
+                        updated_by=user,
+                        **section_data
+                    )
+                
+                # Process lines for this section
+                self._process_lines(section, lines_data, user)
+            
+            # Delete sections that are no longer present
+            for section_uuid, section in existing_sections.items():
+                if section_uuid not in updated_section_uuids:
+                    section.delete()  # Hard delete the section and its related items
+        
+        return instance
+    
+    def _process_lines(self, section, lines_data, user):
+        # Get existing lines to track updates and deletions
+        existing_lines = {str(line.uuid): line for line in section.lines.all()}
+        updated_line_uuids = []
+        
+        # Track used order numbers to prevent duplicates
+        used_orders = set()
+        
+        # Process each line
+        for line_index, line_data in enumerate(lines_data):
+            line_uuid = line_data.pop('uuid', None)
+            # Use .pop(key, None) to handle case where action_items is not provided
+            action_items_data = line_data.pop('action_items', None)
+            
+            # Ensure order starts from 1 and is unique
+            order = line_data.get('order', line_index + 1)
+            if order < 1:
+                order = line_index + 1
+            
+            # Find next available order if duplicate
+            while order in used_orders:
+                order += 1
+            
+            used_orders.add(order)
+            line_data['order'] = order
+            
+            if line_uuid and line_uuid in existing_lines:
+                # Update existing line
+                line = existing_lines[line_uuid]
+                for attr, value in line_data.items():
+                    setattr(line, attr, value)
+                line.updated_by = user
+                line.save()
+                updated_line_uuids.append(line_uuid)
+            else:
+                # Create new line
+                line_data.setdefault('is_active', True)
+                line_data.setdefault('layout', 'horizontal')
+                line = TemplateLine.objects.create(
+                    section=section,
+                    created_by=user,
+                    updated_by=user,
+                    **line_data
+                )
+            
+            # Process action items for this line only if provided
+            if action_items_data is not None:
+                self._process_action_items(line, action_items_data, user)
+        
+        # Delete lines that are no longer present
+        for line_uuid, line in existing_lines.items():
+            if line_uuid not in updated_line_uuids:
+                line.delete()  # Hard delete the line and its action items
+    
+    def _process_action_items(self, line, action_items_data, user):
+        # Get existing action items to track updates and deletions
+        existing_action_items = {str(action_item.uuid): action_item for action_item in line.action_items.all()}
+        updated_action_item_uuids = []
+        
+        # Track used order numbers to prevent duplicates
+        used_orders = set()
+        
+        # Process each action item
+        for action_item_index, action_item_data in enumerate(action_items_data):
+            action_item_uuid = action_item_data.pop('uuid', None)
+            
+            # Ensure order starts from 1 and is unique
+            order = action_item_data.get('order', action_item_index + 1)
+            if order < 1:
+                order = action_item_index + 1
+            
+            # Find next available order if duplicate
+            while order in used_orders:
+                order += 1
+            
+            used_orders.add(order)
+            action_item_data['order'] = order
+            
+            if action_item_uuid and action_item_uuid in existing_action_items:
+                # Update existing action item
+                action_item = existing_action_items[action_item_uuid]
+                for attr, value in action_item_data.items():
+                    setattr(action_item, attr, value)
+                action_item.updated_by = user
+                action_item.save()
+                updated_action_item_uuids.append(action_item_uuid)
+            else:
+                # Create new action item
+                action_item_data.setdefault('is_active', True)
+                action_item_data.setdefault('is_required', False)
+                action_item_data.setdefault('action_validation_rules', {})
+                action_item_data.setdefault('width_percentage', 25)
+                TemplateActionItem.objects.create(
+                    line=line,
+                    created_by=user,
+                    updated_by=user,
+                    **action_item_data
+                )
+        
+        # Delete action items that are no longer present
+        for action_item_uuid, action_item in existing_action_items.items():
+            if action_item_uuid not in updated_action_item_uuids:
+                action_item.delete()  # Hard delete
 
 
 class TemplateUsageSerializer(serializers.ModelSerializer):
     """Serializer for template usage tracking"""
     template_name = serializers.CharField(source='template.name', read_only=True)
-    user_name = serializers.CharField(source='user.get_full_name', read_only=True)
+    user_name = serializers.SerializerMethodField()
     
     class Meta:
         model = TemplateUsage
         fields = ['uuid', 'template_name', 'user_name', 'used_at', 'session_id']
         read_only_fields = ['uuid', 'used_at']
+    
+    def get_user_name(self, obj):
+        return get_user_full_name(obj.user)
 
 
 class TemplateRatingSerializer(serializers.ModelSerializer):
     """Serializer for template ratings"""
     template_name = serializers.CharField(source='template.name', read_only=True)
-    user_name = serializers.CharField(source='user.get_full_name', read_only=True)
+    user_name = serializers.SerializerMethodField()
     
     class Meta:
         model = TemplateRating
@@ -437,6 +687,9 @@ class TemplateRatingSerializer(serializers.ModelSerializer):
         if not 1 <= value <= 5:
             raise serializers.ValidationError("Rating must be between 1 and 5")
         return value
+    
+    def get_user_name(self, obj):
+        return get_user_full_name(obj.user)
 
 
 class TemplateRatingCreateSerializer(TemplateRatingSerializer):
@@ -547,7 +800,7 @@ class TemplateLibraryCreateSerializer(serializers.ModelSerializer):
 class TemplateSubmissionSerializer(serializers.ModelSerializer):
     """Serializer for template submissions"""
     template_name = serializers.CharField(source='template.name', read_only=True)
-    user_name = serializers.CharField(source='user.get_full_name', read_only=True)
+    user_name = serializers.SerializerMethodField()
     
     class Meta:
         model = TemplateSubmission
@@ -557,6 +810,9 @@ class TemplateSubmissionSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
         read_only_fields = ['uuid', 'created_at', 'updated_at']
+    
+    def get_user_name(self, obj):
+        return get_user_full_name(obj.user)
 
 
 class TemplateSubmissionCreateSerializer(TemplateSubmissionSerializer):
