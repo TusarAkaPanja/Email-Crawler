@@ -6,6 +6,7 @@ urlpatterns = [
     path('api/auth/', include('authentication.urls')),
     path('api/accounts/', include('accounts.urls')),
     path('api/templates/', include('template_engine.urls')),
+    path('api/others/', include('others.urls')),
 ]
 
 # Serve media files in development

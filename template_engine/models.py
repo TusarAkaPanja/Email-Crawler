@@ -1,5 +1,5 @@
 from django.db import models
-from accounts.models import User
+from accounts.models import User, UserSession
 import uuid
 
 # Template Engine Models
@@ -130,13 +130,10 @@ FIELD_TYPE_CHOICES = [
     ('number', 'Number Input'),
     ('email', 'Email Input'),
     ('date', 'Date Input'),
-    ('percentage', 'Percentage Input'),
     ('select', 'Single Select Dropdown'),
     ('multiselect', 'Multi Select Dropdown'),
     ('radio', 'Radio Buttons'),
     ('checkbox', 'Checkbox'),
-    ('teeth_selector', 'Teeth Selector'),
-    ('anesthesia_selector', 'Anesthesia Selector'),
     ('custom', 'Custom Component'),  
 ]
 
@@ -145,6 +142,8 @@ CUSTOM_COMPONENT_CHOICES = [
     ('anesthesia_list', 'Anesthesia from Inventory'),
     ('medication_list', 'Medication from Inventory'),
     ('diagnosis_codes', 'Diagnosis Codes'),
+    ('procedure_codes', 'Procedure Codes'),
+    ('nurses_list', 'Nurses List'),
 ]
     
 class TemplateSectionField(models.Model):
@@ -153,8 +152,9 @@ class TemplateSectionField(models.Model):
     line = models.ForeignKey(TemplateLine, on_delete=models.CASCADE, related_name='fields')  # Changed from section to line
     label = models.CharField(max_length=255)
     field_type = models.CharField(max_length=255, choices=FIELD_TYPE_CHOICES, default='text')
-    field_options = models.JSONField(default=dict, blank=True)  # For dropdown options, validation rules, etc.
+    field_options = models.JSONField(default=dict, blank=True, null=True)
     custom_component = models.CharField(max_length=255, choices=CUSTOM_COMPONENT_CHOICES, blank=True, null=True)
+    custom_component_options = models.JSONField(default=dict, blank=True, null=True)
     placeholder_text = models.CharField(max_length=255, blank=True, null=True)
     help_text = models.TextField(blank=True, null=True)
     default_value = models.TextField(blank=True, null=True)
@@ -195,7 +195,8 @@ class TemplateUsage(models.Model):
     template = models.ForeignKey(Template, on_delete=models.CASCADE, related_name='usages')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='template_usages')
     used_at = models.DateTimeField(auto_now_add=True)
-    session_id = models.CharField(max_length=255, blank=True, null=True)  # To track different usage sessions
+    session_id = models.ForeignKey(UserSession, on_delete=models.CASCADE, related_name='template_usages')
+    data = models.JSONField(default=dict, blank=True, null=True)
 
     class Meta:
         verbose_name = 'Template Usage'
@@ -295,9 +296,8 @@ class TemplateSubmission(models.Model):
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
     template = models.ForeignKey(Template, on_delete=models.CASCADE, related_name='submissions')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='template_submissions')
-    submission_data = models.JSONField(default=dict)  # Stores the actual form data
-    patient_id = models.CharField(max_length=255, blank=True, null=True)  # If related to a patient
-    session_id = models.CharField(max_length=255, blank=True, null=True)
+    submission_data = models.JSONField(default=dict) 
+    session_id = models.ForeignKey(UserSession, on_delete=models.CASCADE, related_name='template_submissions')
     is_completed = models.BooleanField(default=False)
     completed_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -310,7 +310,7 @@ class TemplateSubmission(models.Model):
         indexes = [
             models.Index(fields=['template']),
             models.Index(fields=['user']),
-            models.Index(fields=['patient_id']),
+            models.Index(fields=['session_id']),
             models.Index(fields=['is_completed']),
             models.Index(fields=['created_at']),
         ]
