@@ -431,12 +431,24 @@ class TemplateCreateSerializer(serializers.ModelSerializer):
         sections_data = validated_data.pop('sections', [])
         user = self.context['request'].user
         
+        # Set global flag automatically for superadmins
+        if user.role.name == UserRoles.SUPERADMIN and 'is_global' not in validated_data:
+            validated_data['is_global'] = True
+        
         # Create the template
         template = Template.objects.create(
             created_by=user,
             updated_by=user,
             **validated_data
         )
+        
+        # If user is not a superadmin, add the template to their library automatically
+        if user.role.name != UserRoles.SUPERADMIN:
+            TemplateLibrary.objects.create(
+                user=user,
+                template=template,
+                is_favorite=True
+            )
         
         # Create sections, lines, and action items if provided
         for section_data in sections_data:
@@ -498,6 +510,22 @@ class TemplateCreateSerializer(serializers.ModelSerializer):
         
         instance.updated_by = user
         instance.save()
+        
+        # If user is not a superadmin, ensure the template is in their library
+        if user.role.name != UserRoles.SUPERADMIN:
+            # Check if template is already in user's library
+            library_entry = TemplateLibrary.objects.filter(
+                user=user,
+                template=instance
+            ).first()
+            
+            # If not, add it
+            if not library_entry:
+                TemplateLibrary.objects.create(
+                    user=user,
+                    template=instance,
+                    is_favorite=True
+                )
         
         # If sections data is provided, update sections
         if sections_data is not None:

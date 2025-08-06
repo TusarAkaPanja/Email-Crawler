@@ -42,11 +42,14 @@ class TemplateListView(APIView):
                 # Superadmin can see all templates
                 pass
             else:
-                # Other roles see global templates, shared templates, and their own
+                # Other roles see global templates, shared templates, and those in their library
+                library_template_ids = TemplateLibrary.objects.filter(user=user).values_list('template_id', flat=True)
+                
                 queryset = queryset.filter(
                     Q(is_global=True) |
                     Q(is_shared=True) |
-                    Q(created_by=user)
+                    Q(created_by=user) |
+                    Q(id__in=library_template_ids)
                 )
 
             # Filter by category if provided
@@ -70,13 +73,16 @@ class TemplateListView(APIView):
                 )
 
             # Filter by scope
-            scope = request.query_params.get('scope', 'all')  # all, global, shared, personal
+            scope = request.query_params.get('scope', 'all')  # all, global, shared, personal, library
             if scope == 'global':
                 queryset = queryset.filter(is_global=True)
             elif scope == 'shared':
                 queryset = queryset.filter(is_shared=True)
             elif scope == 'personal':
                 queryset = queryset.filter(created_by=user)
+            elif scope == 'library':
+                library_template_ids = TemplateLibrary.objects.filter(user=user).values_list('template_id', flat=True)
+                queryset = queryset.filter(id__in=library_template_ids)
 
             # Ordering
             order_by = request.query_params.get('order_by', 'popularity')
@@ -199,7 +205,11 @@ class TemplateDetailView(APIView):
             if user.role.name == UserRoles.SUPERADMIN:
                 return template
             
-            if template.is_global or template.is_shared or template.created_by == user:
+            # Check if template is global, shared, created by user, or in user's library
+            if (template.is_global or 
+                template.is_shared or 
+                template.created_by == user or
+                TemplateLibrary.objects.filter(user=user, template=template).exists()):
                 return template
                 
             return None
@@ -353,90 +363,6 @@ class TemplateRatingView(APIView):
                 message="Validation failed",
                 errors=serializer.errors,
                 status_code=status.HTTP_400_BAD_REQUEST
-            )
-
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-
-class TemplateLibraryView(APIView):
-    """
-    Manage user's template library
-    """
-    permission_classes = [permissions.IsAuthenticated, HasRoles]
-    required_roles = ['superadmin', 'practice_manager', 'dentist']
-
-    def get(self, request):
-        """Get user's template library"""
-        try:
-            library_entries = TemplateLibrary.objects.filter(
-                user=request.user
-            ).select_related('template').order_by('-added_at')
-
-            # Filter by favorites if requested
-            favorites_only = request.query_params.get('favorites_only', 'false').lower() == 'true'
-            if favorites_only:
-                library_entries = library_entries.filter(is_favorite=True)
-
-            serializer = TemplateLibrarySerializer(library_entries, many=True, context={'request': request})
-            
-            return APIResponseBuilder.success(
-                message="Template library fetched successfully",
-                data={'library': serializer.data}
-            )
-
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-    @transaction.atomic
-    def post(self, request):
-        """Add template to user's library"""
-        try:
-            serializer = TemplateLibraryCreateSerializer(data=request.data, context={'request': request})
-            
-            if serializer.is_valid():
-                library_entry = serializer.save()
-                
-                response_serializer = TemplateLibrarySerializer(library_entry, context={'request': request})
-                
-                return APIResponseBuilder.success(
-                    message="Template added to library successfully",
-                    data={'library_entry': response_serializer.data},
-                    status_code=status.HTTP_201_CREATED
-                )
-            
-            return APIResponseBuilder.error(
-                message="Validation failed",
-                errors=serializer.errors,
-                status_code=status.HTTP_400_BAD_REQUEST
-            )
-
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-    @transaction.atomic
-    def delete(self, request, template_uuid):
-        """Remove template from user's library"""
-        try:
-            library_entry = get_object_or_404(
-                TemplateLibrary,
-                user=request.user,
-                template__uuid=template_uuid
-            )
-            
-            library_entry.delete()
-            
-            return APIResponseBuilder.success(
-                message="Template removed from library successfully"
             )
 
         except Exception as e:
