@@ -132,6 +132,7 @@ class TemplateSerializer(serializers.ModelSerializer):
     average_rating = serializers.DecimalField(max_digits=3, decimal_places=2, read_only=True)
     rating_count = serializers.SerializerMethodField()
     is_in_user_library = serializers.SerializerMethodField()
+    is_favorite = serializers.SerializerMethodField()
     user_rating = serializers.SerializerMethodField()
     
     class Meta:
@@ -140,7 +141,7 @@ class TemplateSerializer(serializers.ModelSerializer):
             'uuid', 'name', 'is_active', 'is_deleted', 'is_global', 'is_shared',
             'category', 'tags', 'usage_count', 'average_rating', 'description',
             'sections', 'created_by_name', 'section_count', 'line_count', 'action_item_count',
-            'rating_count', 'is_in_user_library', 'user_rating',
+            'rating_count', 'is_in_user_library', 'is_favorite', 'user_rating',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['uuid', 'usage_count', 'average_rating', 'created_at', 'updated_at']
@@ -188,6 +189,17 @@ class TemplateSerializer(serializers.ModelSerializer):
                 template=obj
             ).exists()
         return False
+    
+    def get_is_favorite(self, obj):
+        """Check if template is favorited by the current user"""
+        request = self.context.get('request')
+        if request and request.user.is_authenticated:
+            library_entry = TemplateLibrary.objects.filter(
+                user=request.user,
+                template=obj
+            ).first()
+            return library_entry.is_favorite if library_entry else False
+        return False
 
     def get_user_rating(self, obj):
         """Get current user's rating for this template"""
@@ -208,7 +220,7 @@ class TemplateListSerializer(TemplateSerializer):
         fields = [
             'uuid', 'name', 'is_global', 'category', 'tags', 'usage_count',
             'average_rating', 'description', 'created_by_name', 'section_count',
-            'line_count', 'action_item_count', 'rating_count', 'is_in_user_library', 'user_rating',
+            'line_count', 'action_item_count', 'rating_count', 'is_in_user_library', 'is_favorite', 'user_rating',
             'created_at', 'updated_at'
         ]
 
@@ -782,6 +794,12 @@ class TemplateLibraryCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = TemplateLibrary
         fields = ['template_uuid', 'is_favorite', 'notes']
+        read_only_fields = ['uuid', 'added_at']
+        extra_kwargs = {
+            'template_uuid': {'required': True},
+            'is_favorite': {'required': False},
+            'notes': {'required': False}
+        }
 
     def validate_template_uuid(self, value):
         """Validate template exists and is accessible"""
@@ -800,16 +818,8 @@ class TemplateLibraryCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Template not found")
 
     def validate(self, attrs):
-        """Check if template is already in user's library"""
-        template_uuid = attrs['template_uuid']
-        user = self.context['request'].user
-        
-        if TemplateLibrary.objects.filter(
-            user=user,
-            template__uuid=template_uuid
-        ).exists():
-            raise serializers.ValidationError("Template is already in your library")
-        
+        """Validate the data"""
+        # No longer need to check if template is already in library
         return attrs
 
     def create(self, validated_data):
@@ -817,10 +827,11 @@ class TemplateLibraryCreateSerializer(serializers.ModelSerializer):
         template = Template.objects.get(uuid=template_uuid)
         user = self.context['request'].user
         
-        library_entry = TemplateLibrary.objects.create(
+        # Use update_or_create instead of create
+        library_entry, created = TemplateLibrary.objects.update_or_create(
             user=user,
             template=template,
-            **validated_data
+            defaults=validated_data
         )
         return library_entry
 

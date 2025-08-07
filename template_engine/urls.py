@@ -9,12 +9,13 @@ urlpatterns = [
     path('', views.TemplateListView.as_view(), name='template-list'),
     path('<uuid:uuid>/', views.TemplateDetailView.as_view(), name='template-detail'),
     
-    # # Template Library & User Actions
-    # path('library/', views.TemplateLibraryView.as_view(), name='library-list'),
-    # path('library/add/', views.TemplateLibraryView.as_view(), name='library-add'),
-    # path('library/remove/<uuid:template_uuid>/', views.TemplateLibraryView.as_view(), name='library-remove'),
+    # Template Library & User Actions
+    path('library/add/', views.TemplateLibraryView.as_view(), name='library-add'),
+    path('library/toggle-favorite/<uuid:template_uuid>/', views.TemplateToggleFavoriteView.as_view(), name='toggle-favorite'),
+    path('library/remove/<uuid:template_uuid>/', views.TemplateLibraryRemoveView.as_view(), name='library-remove'),
+    path('library/share/<uuid:template_uuid>/', views.TemplateLibraryShareView.as_view(), name='library-share'),
     
-    # # Template Usage & Analytics
+    # Template Usage & Analytics
     # path('submissions/', views.TemplateSubmissionView.as_view(), name='submission-list'),
     # path('submissions/create/', views.TemplateSubmissionView.as_view(), name='submission-create'),
     # path('submissions/<uuid:submission_uuid>/', views.TemplateSubmissionView.as_view(), name='submission-detail'),
