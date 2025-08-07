@@ -742,39 +742,52 @@ class TemplateRatingCreateSerializer(TemplateRatingSerializer):
     def validate_template_uuid(self, value):
         """Validate template exists"""
         try:
-            Template.objects.get(uuid=value, is_active=True, is_deleted=False)
+            template = Template.objects.get(uuid=value, is_active=True, is_deleted=False)
+            # check if template is in user's library or is global
+            user = self.context['request'].user
+            if not TemplateLibrary.objects.filter(user=user, template__uuid=value).exists() or template.is_global == False:
+                raise serializers.ValidationError("Template is not in your library or is not global")
             return value
         except Template.DoesNotExist:
             raise serializers.ValidationError("Template not found")
 
+    def validate_rating(self, value):
+        """Validate rating is between 1 and 5"""
+        if not 1 <= value <= 5:
+            raise serializers.ValidationError("Rating must be between 1 and 5")
+        return value
+
     def create(self, validated_data):
-        template_uuid = validated_data.pop('template_uuid')
-        template = Template.objects.get(uuid=template_uuid)
-        user = self.context['request'].user
-        
-        # Check if user already rated this template
-        existing_rating = TemplateRating.objects.filter(
-            template=template,
-            user=user
-        ).first()
-        
-        if existing_rating:
-            # Update existing rating
-            for attr, value in validated_data.items():
-                setattr(existing_rating, attr, value)
-            existing_rating.updated_by = user
-            existing_rating.save()
-            return existing_rating
-        else:
-            # Create new rating
-            rating = TemplateRating.objects.create(
+        try:
+            template_uuid = validated_data.pop('template_uuid')
+            template = Template.objects.get(uuid=template_uuid)
+            user = self.context['request'].user
+            
+            # Check if user already rated this template
+            existing_rating = TemplateRating.objects.filter(
                 template=template,
-                user=user,
-                created_by=user,
-                updated_by=user,
-                **validated_data
-            )
-            return rating
+                user=user
+            ).first()
+            
+            if existing_rating:
+                # Update existing rating
+                for attr, value in validated_data.items():
+                    setattr(existing_rating, attr, value)
+                existing_rating.updated_by = user
+                existing_rating.save()
+                return existing_rating
+            else:
+                # Create new rating
+                rating = TemplateRating.objects.create(
+                    template=template,
+                    user=user,
+                    created_by=user,
+                    updated_by=user,
+                    **validated_data
+                )
+                return rating
+        except Exception as e:
+            raise serializers.ValidationError(str(e))
 
 
 class TemplateLibrarySerializer(serializers.ModelSerializer):

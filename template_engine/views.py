@@ -20,6 +20,7 @@ from .serializers import (
     TemplateLibrarySerializer, TemplateLibraryCreateSerializer,
     TemplateSubmissionSerializer, TemplateSubmissionCreateSerializer
 )
+from datetime import timedelta, datetime
 
 
 class TemplateListView(APIView):
@@ -382,6 +383,47 @@ class TemplateRatingView(APIView):
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
+    # REMOVE RATING BY ID
+    def delete(self, request):
+        """Remove a rating for a template"""
+        try:
+            rating = TemplateRating.objects.get(uuid=request.data.get('rating_uuid'), template__uuid=request.data.get('template_uuid'), user=request.user)
+            rating.delete()
+            return APIResponseBuilder.success(message="Template rating removed successfully")
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class TemplateRatingByIdView(APIView):
+    """
+    Get all ratings for a template
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+    
+    def get(self, request, template_uuid):
+        """Get all ratings for a template"""
+        try:
+            template = Template.objects.get(uuid=template_uuid, is_active=True, is_deleted=False)
+
+            # check if template is in user's library or is global
+            if not TemplateLibrary.objects.filter(user=request.user, template=template).exists() and template.is_global == False:
+                return APIResponseBuilder.error(
+                    message="You don't have permission to view this template's ratings",
+                    status_code=status.HTTP_403_FORBIDDEN
+                )
+            
+            ratings = TemplateRating.objects.filter(template=template)
+            serializer = TemplateRatingSerializer(ratings, many=True, context={'request': request})
+            return APIResponseBuilder.success(message="Template ratings fetched successfully", data={'ratings': serializer.data})
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
 class TemplateLibraryView(APIView):
     """
     Add or update a template in the user's library
@@ -551,6 +593,8 @@ class TemplateSubmissionView(APIView):
 class TemplateStatsView(APIView):
     """
     Get template statistics for analytics
+    if user role is superadmin, then return global stats
+    else return stats for users library stats only
     """
     permission_classes = [permissions.IsAuthenticated, HasRoles]
     required_roles = ['superadmin', 'practice_manager', 'dentist']
@@ -559,43 +603,35 @@ class TemplateStatsView(APIView):
         try:
             user = request.user
             
-            # Get user-specific stats
-            user_templates_count = Template.objects.filter(
-                created_by=user,
-                is_active=True,
-                is_deleted=False
-            ).count()
-            
-            user_library_count = TemplateLibrary.objects.filter(user=user).count()
-            
-            user_submissions_count = TemplateSubmission.objects.filter(user=user).count()
-            
-            user_ratings_given = TemplateRating.objects.filter(user=user).count()
-            
-            # Global stats (if superadmin)
-            global_stats = {}
             if user.role.name == UserRoles.SUPERADMIN:
+                templates = Template.objects.filter(is_active=True, is_deleted=False)
                 global_stats = {
-                    'total_templates': Template.objects.filter(is_active=True, is_deleted=False).count(),
-                    'total_global_templates': Template.objects.filter(is_global=True, is_active=True, is_deleted=False).count(),
+                    'total_templates': templates.count(),
+                    'total_global_templates': templates.filter(is_global=True).count(),
                     'total_submissions': TemplateSubmission.objects.count(),
                     'total_ratings': TemplateRating.objects.count(),
-                    'average_template_rating': TemplateRating.objects.aggregate(avg=Avg('rating'))['avg'] or 0
+                    'average_template_rating': TemplateRating.objects.aggregate(avg=Avg('rating'))['avg'] or 0,
+                    'total_usage_count': TemplateUsage.objects.count(),
+                    'total_library_size': TemplateLibrary.objects.count(),
+                    'creation_increase_rate': templates.filter(created_at__gte=timezone.now() - timedelta(days=30)).count(),
+                    'total_templates_created_in_last_30_days': templates.filter(created_at__gte=timezone.now() - timedelta(days=30)).count(),
                 }
-            
-            return APIResponseBuilder.success(
-                message="Template statistics fetched successfully",
-                data={
-                    'user_stats': {
-                        'templates_created': user_templates_count,
-                        'library_size': user_library_count,
-                        'submissions_made': user_submissions_count,
-                        'ratings_given': user_ratings_given
-                    },
-                    'global_stats': global_stats
+                return APIResponseBuilder.success(message="Global stats fetched successfully", data={'global_stats': global_stats})
+            else:
+                # templates created by the user or is in their library
+                templates = Template.objects.filter(is_active=True, is_deleted=False, created_by=user)
+                library_templates = TemplateLibrary.objects.filter(user=user)
+                user_stats = {
+                    'total_templates': templates.count(),
+                    'total_library_size': library_templates.count(),
+                    'total_submissions': TemplateSubmission.objects.filter(user=user).count(),
+                    'total_ratings_submitted': TemplateRating.objects.filter(user=user).count(),
+                    'average_template_rating': TemplateRating.objects.filter(user=user).aggregate(avg=Avg('rating'))['avg'] or 0,
+                    'total_usage_count': TemplateUsage.objects.filter(user=user).count(),
+                    'creation_increase_rate': templates.filter(created_at__gte=timezone.now() - timedelta(days=30)).count(),
+                    'total_templates_created_in_last_30_days': templates.filter(created_at__gte=timezone.now() - timedelta(days=30)).count()
                 }
-            )
-
+                return APIResponseBuilder.success(message="User stats fetched successfully", data={'user_stats': user_stats})
         except Exception as e:
             return APIResponseBuilder.error(
                 message=str(e),

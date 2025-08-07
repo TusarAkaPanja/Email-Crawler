@@ -15,10 +15,13 @@ urlpatterns = [
     path('library/remove/<uuid:template_uuid>/', views.TemplateLibraryRemoveView.as_view(), name='library-remove'),
     path('library/share/<uuid:template_uuid>/', views.TemplateLibraryShareView.as_view(), name='library-share'),
     
-    # Template Usage & Analytics
+    # Template Submission
     # path('submissions/', views.TemplateSubmissionView.as_view(), name='submission-list'),
     # path('submissions/create/', views.TemplateSubmissionView.as_view(), name='submission-create'),
     # path('submissions/<uuid:submission_uuid>/', views.TemplateSubmissionView.as_view(), name='submission-detail'),
-    # path('rate/', views.TemplateRatingView.as_view(), name='rating-create'),
-    # path('stats/', views.TemplateStatsView.as_view(), name='template-stats'),
+   
+    # Template Library Rating
+    path('rate/', views.TemplateRatingView.as_view(), name='rating-create'),
+    path('ratings/<uuid:template_uuid>/', views.TemplateRatingByIdView.as_view(), name='rating-by-id'),
+    path('stats/', views.TemplateStatsView.as_view(), name='template-stats'),
 ]
