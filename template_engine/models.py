@@ -269,6 +269,7 @@ class TemplateLibrary(models.Model):
     template = models.ForeignKey(Template, on_delete=models.CASCADE, related_name='library_entries')
     added_at = models.DateTimeField(auto_now_add=True)
     is_favorite = models.BooleanField(default=False)  # For marking favorites
+    is_shared = models.BooleanField(default=False)  # For sharing templates with other users
     notes = models.TextField(blank=True, null=True)  # Personal notes about the template
 
     class Meta:

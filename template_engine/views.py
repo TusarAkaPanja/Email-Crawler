@@ -83,6 +83,15 @@ class TemplateListView(APIView):
             elif scope == 'library':
                 library_template_ids = TemplateLibrary.objects.filter(user=user).values_list('template_id', flat=True)
                 queryset = queryset.filter(id__in=library_template_ids)
+            
+            # Filter by favorite status
+            is_favorite = request.query_params.get('is_favorite', 'false').lower() == 'true'
+            if is_favorite:
+                favorite_template_ids = TemplateLibrary.objects.filter(
+                    user=user, 
+                    is_favorite=True
+                ).values_list('template_id', flat=True)
+                queryset = queryset.filter(id__in=favorite_template_ids)
 
             # Ordering
             order_by = request.query_params.get('order_by', 'popularity')
@@ -181,6 +190,8 @@ class TemplateCreateView(APIView):
             )
 
         except Exception as e:
+            # roll back all transactions
+            transaction.rollback()
             return APIResponseBuilder.error(
                 message=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -371,6 +382,61 @@ class TemplateRatingView(APIView):
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
+class TemplateLibraryView(APIView):
+    """
+    Add or update a template in the user's library
+    This endpoint will add a template to the library if it doesn't exist,
+    or update its properties if it already exists.
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+    
+    def post(self, request):
+        """Add a template to the user's library from global templates"""
+        try:
+            serializer = TemplateLibraryCreateSerializer(data=request.data, context={'request': request})
+            
+            if serializer.is_valid():
+                library_entry = serializer.save()
+
+                response_serializer = TemplateLibrarySerializer(library_entry, context={'request': request})
+                
+                return APIResponseBuilder.success(
+                    message="Template added to library successfully",
+                    data={'library': response_serializer.data},
+                    status_code=status.HTTP_201_CREATED
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+class TemplateLibraryRemoveView(APIView):
+    """
+    Remove a template from the user's library
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+
+    def delete(self, request, template_uuid):
+        """Remove a template from the user's library"""
+        try:
+            template = Template.objects.get(uuid=template_uuid, is_active=True, is_deleted=False)
+            library_entry = TemplateLibrary.objects.get(user=request.user, template=template)
+            library_entry.delete()
+            return APIResponseBuilder.success(message="Template removed from library successfully")
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
 
 class TemplateSubmissionView(APIView):
     """
@@ -530,6 +596,106 @@ class TemplateStatsView(APIView):
                 }
             )
 
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class TemplateLibraryShareView(APIView):
+    """
+    Share a template in global library
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+
+    def post(self, request, template_uuid):
+        """Share a template in global library"""
+        try:
+            try:
+                template = Template.objects.get(uuid=template_uuid, is_active=True, is_deleted=False)
+            except Template.DoesNotExist:
+                return APIResponseBuilder.error(
+                    message="Template not found",
+                    status_code=status.HTTP_404_NOT_FOUND
+                )
+            if template.created_by != request.user:
+                return APIResponseBuilder.error(
+                    message="You don't have permission to share this template",
+                    status_code=status.HTTP_403_FORBIDDEN
+                )
+            if template.is_global:
+                return APIResponseBuilder.error(
+                    message="Template is already global",
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            
+            # share the template in global library
+            library_entry = TemplateLibrary.objects.get(user=request.user, template=template)
+            library_entry.is_shared = True
+            library_entry.save()
+
+            # update the template as shared and global
+            template.is_shared = True
+            template.is_global = True
+            template.save()
+
+            return APIResponseBuilder.success(message="Template shared successfully")
+        except Exception as e:
+            # roll back all transactions
+            transaction.rollback()
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class TemplateToggleFavoriteView(APIView):
+    """
+    Toggle favorite status of a template in user's library
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+
+    @transaction.atomic
+    def post(self, request, template_uuid):
+        """Toggle favorite status of a template in user's library"""
+        try:
+            # Get the template
+            template = get_object_or_404(
+                Template,
+                uuid=template_uuid,
+                is_active=True,
+                is_deleted=False
+            )
+            
+            # Check if template exists in user's library
+            library_entry, created = TemplateLibrary.objects.get_or_create(
+                user=request.user,
+                template=template,
+                defaults={'is_favorite': True}  # If newly created, set as favorite
+            )
+            
+            if not created:
+                # Toggle favorite status
+                library_entry.is_favorite = not library_entry.is_favorite
+                library_entry.save()
+            
+            # Prepare response message
+            message = f"Template {'added to' if created else 'removed from' if not library_entry.is_favorite else 'marked as'} favorites"
+            
+            # Return the updated library entry
+            serializer = TemplateLibrarySerializer(library_entry, context={'request': request})
+            
+            return APIResponseBuilder.success(
+                message=message,
+                data={'library_entry': serializer.data}
+            )
+            
+        except Template.DoesNotExist:
+            return APIResponseBuilder.error(
+                message="Template not found",
+                status_code=status.HTTP_404_NOT_FOUND
+            )
         except Exception as e:
             return APIResponseBuilder.error(
                 message=str(e),
