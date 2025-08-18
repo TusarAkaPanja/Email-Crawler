@@ -232,7 +232,7 @@ class TemplateDetailView(APIView):
         """Check if user can modify template"""
         if user.role.name == UserRoles.SUPERADMIN:
             return True
-        return template.created_by == user
+        return template.created_by == user or TemplateLibrary.objects.filter(user=user, template=template).exists()
 
     def get(self, request, uuid):
         try:
@@ -429,6 +429,8 @@ class TemplateLibraryView(APIView):
     Add or update a template in the user's library
     This endpoint will add a template to the library if it doesn't exist,
     or update its properties if it already exists.
+    Notes:
+        - if template is not in user's library, then it will be added to the library or updated if it already exists.
     """
     permission_classes = [permissions.IsAuthenticated, HasRoles]
     required_roles = ['superadmin', 'practice_manager', 'dentist']
@@ -473,116 +475,6 @@ class TemplateLibraryRemoveView(APIView):
             library_entry = TemplateLibrary.objects.get(user=request.user, template=template)
             library_entry.delete()
             return APIResponseBuilder.success(message="Template removed from library successfully")
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-
-class TemplateSubmissionView(APIView):
-    """
-    Submit template data (when user fills out a template)
-    """
-    permission_classes = [permissions.IsAuthenticated, HasRoles]
-    required_roles = ['superadmin', 'practice_manager', 'dentist']
-
-    def get(self, request):
-        """Get user's template submissions"""
-        try:
-            submissions = TemplateSubmission.objects.filter(
-                user=request.user
-            ).select_related('template').order_by('-created_at')
-
-            # Filter by completion status if provided
-            completed_only = request.query_params.get('completed_only')
-            if completed_only == 'true':
-                submissions = submissions.filter(is_completed=True)
-            elif completed_only == 'false':
-                submissions = submissions.filter(is_completed=False)
-
-            # Filter by template if provided
-            template_uuid = request.query_params.get('template_uuid')
-            if template_uuid:
-                submissions = submissions.filter(template__uuid=template_uuid)
-
-            serializer = TemplateSubmissionSerializer(submissions, many=True, context={'request': request})
-            
-            return APIResponseBuilder.success(
-                message="Template submissions fetched successfully",
-                data={'submissions': serializer.data}
-            )
-
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-    @transaction.atomic
-    def post(self, request):
-        """Create new template submission"""
-        try:
-            serializer = TemplateSubmissionCreateSerializer(data=request.data, context={'request': request})
-            
-            if serializer.is_valid():
-                submission = serializer.save()
-                
-                response_serializer = TemplateSubmissionSerializer(submission, context={'request': request})
-                
-                return APIResponseBuilder.success(
-                    message="Template submission created successfully",
-                    data={'submission': response_serializer.data},
-                    status_code=status.HTTP_201_CREATED
-                )
-            
-            return APIResponseBuilder.error(
-                message="Validation failed",
-                errors=serializer.errors,
-                status_code=status.HTTP_400_BAD_REQUEST
-            )
-
-        except Exception as e:
-            return APIResponseBuilder.error(
-                message=str(e),
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-    @transaction.atomic
-    def put(self, request, submission_uuid):
-        """Update existing template submission"""
-        try:
-            submission = get_object_or_404(
-                TemplateSubmission,
-                uuid=submission_uuid,
-                user=request.user
-            )
-            
-            serializer = TemplateSubmissionSerializer(
-                submission,
-                data=request.data,
-                partial=True,
-                context={'request': request}
-            )
-            
-            if serializer.is_valid():
-                # Mark as completed if requested
-                if request.data.get('is_completed') and not submission.is_completed:
-                    submission.completed_at = timezone.now()
-                
-                updated_submission = serializer.save()
-                
-                return APIResponseBuilder.success(
-                    message="Template submission updated successfully",
-                    data={'submission': TemplateSubmissionSerializer(updated_submission, context={'request': request}).data}
-                )
-            
-            return APIResponseBuilder.error(
-                message="Validation failed",
-                errors=serializer.errors,
-                status_code=status.HTTP_400_BAD_REQUEST
-            )
-
         except Exception as e:
             return APIResponseBuilder.error(
                 message=str(e),
@@ -643,7 +535,7 @@ class TemplateLibraryShareView(APIView):
     Share a template in global library
     """
     permission_classes = [permissions.IsAuthenticated, HasRoles]
-    required_roles = ['superadmin', 'practice_manager', 'dentist']
+    required_roles = ['practice_manager', 'dentist']
 
     def post(self, request, template_uuid):
         """Share a template in global library"""
@@ -732,6 +624,223 @@ class TemplateToggleFavoriteView(APIView):
                 message="Template not found",
                 status_code=status.HTTP_404_NOT_FOUND
             )
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class TemplateSubmissionView(APIView):
+    """
+    Create, update, and delete template submissions
+    """
+    permission_classes = [permissions.IsAuthenticated, HasRoles]
+    required_roles = ['superadmin', 'practice_manager', 'dentist']
+    
+    @transaction.atomic
+    def post(self, request):
+        """Create a new template submission"""
+        try:
+            serializer = TemplateSubmissionCreateSerializer(
+                data=request.data, 
+                context={'request': request}
+            )
+            
+            if serializer.is_valid():
+                submission = serializer.create(serializer.validated_data)
+                
+                # Return the created submission
+                response_serializer = TemplateSubmissionSerializer(
+                    submission, 
+                    context={'request': request}
+                )
+                
+                return APIResponseBuilder.success(
+                    message="Template submission created successfully",
+                    data={'submission': response_serializer.data},
+                    status_code=status.HTTP_201_CREATED
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+            
+        except Exception as e:
+            # Roll back transaction on error
+            transaction.rollback()
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    @transaction.atomic
+    def put(self, request, submission_uuid):
+        """Update an existing template submission"""
+        try:
+            # Get the submission and verify ownership
+            submission = get_object_or_404(
+                TemplateSubmission,
+                uuid=submission_uuid,
+                user=request.user
+            )
+            
+            # Initialize serializer with existing instance
+            serializer = TemplateSubmissionCreateSerializer(
+                data=request.data,
+                context={'request': request}
+            )
+            
+            if serializer.is_valid():
+                # Update the submission
+                updated_submission = serializer.update(submission, serializer.validated_data)
+                
+                # Return the updated submission
+                response_serializer = TemplateSubmissionSerializer(
+                    updated_submission, 
+                    context={'request': request}
+                )
+                
+                return APIResponseBuilder.success(
+                    message="Template submission updated successfully",
+                    data={'submission': response_serializer.data}
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+            
+        except TemplateSubmission.DoesNotExist:
+            return APIResponseBuilder.error(
+                message="Submission not found",
+                status_code=status.HTTP_404_NOT_FOUND
+            )
+        except Exception as e:
+            # Roll back transaction on error
+            transaction.rollback()
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    @transaction.atomic
+    def delete(self, request, submission_uuid):
+        """Soft delete a template submission"""
+        try:
+            # Get the submission and verify ownership
+            submission = get_object_or_404(
+                TemplateSubmission,
+                uuid=submission_uuid,
+                user=request.user,
+                is_active=True,
+                is_deleted=False
+            )
+            
+            # Soft delete the submission
+            submission.is_active = False
+            submission.is_deleted = True
+            submission.save()
+            
+            return APIResponseBuilder.success(
+                message="Template submission deleted successfully"
+            )
+            
+        except TemplateSubmission.DoesNotExist:
+            return APIResponseBuilder.error(
+                message="Submission not found",
+                status_code=status.HTTP_404_NOT_FOUND
+            )
+        except Exception as e:
+            # Roll back transaction on error
+            transaction.rollback()
+            return APIResponseBuilder.error(
+                message=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+            
+    def get(self, request, submission_uuid=None):
+        """
+        Get template submissions:
+        - If submission_uuid is provided, get specific submission
+        - Otherwise get all user's submissions with optional filters
+        """
+        try:
+            # If submission_uuid is provided, get specific submission
+            if submission_uuid:
+                submission = get_object_or_404(
+                    TemplateSubmission,
+                    uuid=submission_uuid,
+                    user=request.user
+                )
+                
+                serializer = TemplateSubmissionSerializer(
+                    submission, 
+                    context={'request': request}
+                )
+                
+                return APIResponseBuilder.success(
+                    message="Template submission fetched successfully",
+                    data={'submission': serializer.data}
+                )
+            
+            # Otherwise get all user's submissions
+            submissions = TemplateSubmission.objects.filter(
+                user=request.user,
+                is_active=True,
+                is_deleted=False
+            ).select_related('template').order_by('-created_at')
+            
+            # Filter by template if provided
+            template_uuid = request.query_params.get('template_uuid')
+            if template_uuid:
+                submissions = submissions.filter(template__uuid=template_uuid)
+                
+            # Filter by completion status
+            completion_status = request.query_params.get('is_completed')
+            if completion_status is not None:
+                is_completed = completion_status.lower() == 'true'
+                submissions = submissions.filter(is_completed=is_completed)
+                
+            # Filter by generation type
+            generation_type = request.query_params.get('generation_type')
+            if generation_type:
+                submissions = submissions.filter(generation_type=generation_type)
+                
+            # Apply pagination
+            page_size = min(int(request.query_params.get('page_size', 20)), 100)
+            page = int(request.query_params.get('page', 1))
+            start = (page - 1) * page_size
+            end = start + page_size
+            
+            # Get total count before pagination
+            total_count = submissions.count()
+            paginated_submissions = submissions[start:end]
+            
+            serializer = TemplateSubmissionSerializer(
+                paginated_submissions, 
+                many=True,
+                context={'request': request}
+            )
+            
+            return APIResponseBuilder.success(
+                message="Template submissions fetched successfully",
+                data={
+                    'submissions': serializer.data,
+                    'pagination': {
+                        'page': page,
+                        'page_size': page_size,
+                        'total_count': total_count,
+                        'total_pages': (total_count + page_size - 1) // page_size,
+                        'has_next': end < total_count,
+                        'has_previous': page > 1
+                    }
+                }
+            )
+            
         except Exception as e:
             return APIResponseBuilder.error(
                 message=str(e),
