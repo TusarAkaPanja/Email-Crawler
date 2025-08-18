@@ -687,9 +687,14 @@ class TemplateSubmissionView(APIView):
                 user=request.user
             )
             
+            # Add template_uuid to request data if not provided
+            data = request.data.copy()
+            if 'template_uuid' not in data:
+                data['template_uuid'] = str(submission.template.uuid)
+            
             # Initialize serializer with existing instance
             serializer = TemplateSubmissionCreateSerializer(
-                data=request.data,
+                data=data,
                 context={'request': request}
             )
             
@@ -767,6 +772,15 @@ class TemplateSubmissionView(APIView):
         Get template submissions:
         - If submission_uuid is provided, get specific submission
         - Otherwise get all user's submissions with optional filters
+        - Params:
+            - template_uuid: uuid of the template to filter submissions by
+            - is_completed: bool (default: None)
+            - generation_type: enum (auto, manual) (default: None)
+            - page: int (default: 1)
+            - page_size: int (default: 20)
+            - search: str (default: None)
+            - sort_by: enum (created_at, updated_at, label, template_name, template_category, template_tags) (default: None)
+            - sort_order: enum (asc or desc) (default: None)
         """
         try:
             # If submission_uuid is provided, get specific submission
@@ -809,6 +823,36 @@ class TemplateSubmissionView(APIView):
             generation_type = request.query_params.get('generation_type')
             if generation_type:
                 submissions = submissions.filter(generation_type=generation_type)
+
+            # Search by submission name, description, template name, template description, template tags, template category
+            search = request.query_params.get('search')
+            if search:
+                submissions = submissions.filter(
+                    Q(submission_data__label__icontains=search) |
+                    Q(template__name__icontains=search) |
+                    Q(template__tags__icontains=search) |
+                    Q(template__category__icontains=search) |
+                    Q(template__description__icontains=search)
+                )
+
+            # sort by filters
+            sort_by = request.query_params.get('sort_by') # created_at, updated_at, label, template_name, template_category, template_tags
+            sort_order = request.query_params.get('sort_order') # asc, desc
+            if sort_by:
+                if sort_by == 'created_at':
+                    submissions = submissions.order_by(f'{"-" if sort_order == "desc" else ""}created_at')
+                elif sort_by == 'updated_at':
+                    submissions = submissions.order_by(f'{"-" if sort_order == "desc" else ""}updated_at')
+                elif sort_by == 'label':
+                    submissions = submissions.order_by(f'{"-" if sort_order == "desc" else ""}label')
+                elif sort_by == 'template_name':
+                    submissions = submissions.order_by(f'{"-" if sort_order == "desc" else ""}template__name')
+                elif sort_by == 'template_category':
+                    submissions = submissions.order_by(f'{"-" if sort_order == "desc" else ""}template__category')
+                elif sort_by == 'template_tags':
+                    submissions = submissions.order_by(f'{"-" if sort_order == "desc" else ""}template__tags')
+            else:
+                submissions = submissions.order_by(f'{"-" if sort_order == "desc" else ""}created_at')
                 
             # Apply pagination
             page_size = min(int(request.query_params.get('page_size', 20)), 100)
