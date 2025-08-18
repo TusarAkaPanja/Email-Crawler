@@ -742,39 +742,52 @@ class TemplateRatingCreateSerializer(TemplateRatingSerializer):
     def validate_template_uuid(self, value):
         """Validate template exists"""
         try:
-            Template.objects.get(uuid=value, is_active=True, is_deleted=False)
+            template = Template.objects.get(uuid=value, is_active=True, is_deleted=False)
+            # check if template is in user's library or is global
+            user = self.context['request'].user
+            if not TemplateLibrary.objects.filter(user=user, template__uuid=value).exists() or template.is_global == False:
+                raise serializers.ValidationError("Template is not in your library or is not global")
             return value
         except Template.DoesNotExist:
             raise serializers.ValidationError("Template not found")
 
+    def validate_rating(self, value):
+        """Validate rating is between 1 and 5"""
+        if not 1 <= value <= 5:
+            raise serializers.ValidationError("Rating must be between 1 and 5")
+        return value
+
     def create(self, validated_data):
-        template_uuid = validated_data.pop('template_uuid')
-        template = Template.objects.get(uuid=template_uuid)
-        user = self.context['request'].user
-        
-        # Check if user already rated this template
-        existing_rating = TemplateRating.objects.filter(
-            template=template,
-            user=user
-        ).first()
-        
-        if existing_rating:
-            # Update existing rating
-            for attr, value in validated_data.items():
-                setattr(existing_rating, attr, value)
-            existing_rating.updated_by = user
-            existing_rating.save()
-            return existing_rating
-        else:
-            # Create new rating
-            rating = TemplateRating.objects.create(
+        try:
+            template_uuid = validated_data.pop('template_uuid')
+            template = Template.objects.get(uuid=template_uuid)
+            user = self.context['request'].user
+            
+            # Check if user already rated this template
+            existing_rating = TemplateRating.objects.filter(
                 template=template,
-                user=user,
-                created_by=user,
-                updated_by=user,
-                **validated_data
-            )
-            return rating
+                user=user
+            ).first()
+            
+            if existing_rating:
+                # Update existing rating
+                for attr, value in validated_data.items():
+                    setattr(existing_rating, attr, value)
+                existing_rating.updated_by = user
+                existing_rating.save()
+                return existing_rating
+            else:
+                # Create new rating
+                rating = TemplateRating.objects.create(
+                    template=template,
+                    user=user,
+                    created_by=user,
+                    updated_by=user,
+                    **validated_data
+                )
+                return rating
+        except Exception as e:
+            raise serializers.ValidationError(str(e))
 
 
 class TemplateLibrarySerializer(serializers.ModelSerializer):
@@ -845,7 +858,8 @@ class TemplateSubmissionSerializer(serializers.ModelSerializer):
         model = TemplateSubmission
         fields = [
             'uuid', 'template_name', 'user_name', 'submission_data',
-            'patient_id', 'session_id', 'is_completed', 'completed_at',
+            'label', 'description', 'generation_type', 'generation_script',
+            'is_completed', 'completed_at', 'is_active', 'is_deleted',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['uuid', 'created_at', 'updated_at']
@@ -854,44 +868,232 @@ class TemplateSubmissionSerializer(serializers.ModelSerializer):
         return get_user_full_name(obj.user)
 
 
-class TemplateSubmissionCreateSerializer(TemplateSubmissionSerializer):
-    """Serializer for creating template submissions"""
-    template_uuid = serializers.UUIDField(write_only=True)
+class TemplateSubmissionCreateSerializer(serializers.Serializer):
+    """Enhanced serializer for creating template submissions with validation"""
+    template_uuid = serializers.UUIDField(required=True)
+    label = serializers.CharField(required=False, allow_blank=True)
+    description = serializers.CharField(required=False, allow_blank=True)
+    is_completed = serializers.BooleanField(default=False)
+    submission_data = serializers.DictField(required=True)
+    generation_type = serializers.CharField(required=False, default='manual')
+    generation_script = serializers.CharField(required=False, allow_blank=True)
     
-    class Meta(TemplateSubmissionSerializer.Meta):
-        fields = TemplateSubmissionSerializer.Meta.fields + ['template_uuid']
-
     def validate_template_uuid(self, value):
-        """Validate template exists and is accessible"""
+        """
+        Validate that:
+        1. The template exists
+        2. The template is in user's library or is global
+        """
         try:
             template = Template.objects.get(uuid=value, is_active=True, is_deleted=False)
             user = self.context['request'].user
             
-            # Check access permissions
-            if not template.is_global and template.created_by != user:
-                if not template.is_shared:
-                    raise serializers.ValidationError("You don't have access to this template")
+            # Check if template is in user's library
+            if not TemplateLibrary.objects.filter(user=user, template=template).exists() and not template.is_global:
+                raise serializers.ValidationError("Template is not in your library")
             
             return value
         except Template.DoesNotExist:
             raise serializers.ValidationError("Template not found")
-
+    
+    def validate_generation_type(self, value):
+        """Validate generation type"""
+        if value not in ['manual', 'ai']:
+            raise serializers.ValidationError("Invalid generation type")
+        return value
+    
+    def validate_submission_data(self, value):
+        """
+        Validate the submission data matches the template structure
+        and action items have valid answers according to their types
+        """
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Submission data must be a dictionary")
+        
+        # Get template from context
+        try:
+            template_uuid = self.initial_data.get('template_uuid')
+            if not template_uuid:
+                raise serializers.ValidationError("Template UUID is required")
+            
+            template = Template.objects.get(uuid=template_uuid, is_active=True, is_deleted=False)
+            
+            # Basic template structure validation
+            if 'sections' not in value or not isinstance(value['sections'], list):
+                raise serializers.ValidationError("Submission must include sections list")
+            
+            # Track all action item UUIDs in template for validation
+            template_action_items = {}
+            for section in template.sections.filter(is_active=True):
+                for line in section.lines.filter(is_active=True):
+                    for action_item in line.action_items.filter(is_active=True):
+                        template_action_items[str(action_item.uuid)] = action_item
+            
+            # Validate sections and action_items
+            for section_data in value['sections']:
+                if 'uuid' not in section_data:
+                    raise serializers.ValidationError("Each section must have a uuid")
+                
+                if 'lines' not in section_data or not isinstance(section_data['lines'], list):
+                    raise serializers.ValidationError(f"Section {section_data['uuid']} must include lines list")
+                
+                for line_data in section_data['lines']:
+                    if 'uuid' not in line_data:
+                        raise serializers.ValidationError("Each line must have a uuid")
+                    
+                    if 'action_items' not in line_data or not isinstance(line_data['action_items'], list):
+                        raise serializers.ValidationError(f"Line {line_data['uuid']} must include action_items list")
+                    
+                    for action_item_data in line_data['action_items']:
+                        if 'uuid' not in action_item_data:
+                            raise serializers.ValidationError("Each action_item must have a uuid")
+                        
+                        action_item_uuid = str(action_item_data['uuid'])
+                        if action_item_uuid not in template_action_items:
+                            raise serializers.ValidationError(f"Action item {action_item_uuid} not found in template")
+                        
+                        # Validate answer based on action_item type
+                        if 'answer' not in action_item_data:
+                            if template_action_items[action_item_uuid].is_required:
+                                raise serializers.ValidationError(f"Answer is required for action item {action_item_uuid}")
+                            continue
+                        
+                        self._validate_action_item_answer(template_action_items[action_item_uuid], action_item_data['answer'])
+            
+            return value
+        
+        except Template.DoesNotExist:
+            raise serializers.ValidationError("Template not found")
+    
+    def _validate_action_item_answer(self, action_item, answer):
+        """Validate an answer based on action item type"""
+        action_type = action_item.action_type
+        
+        # Handle empty answers for non-required fields
+        if answer in ['', None]:
+            if action_item.is_required:
+                raise serializers.ValidationError(f"Answer is required for {action_item.label}")
+            return
+        
+        # Validate number type
+        if action_type == 'number':
+            try:
+                float(answer)
+            except (ValueError, TypeError):
+                raise serializers.ValidationError(f"Invalid number format for {action_item.label}: {answer}")
+        
+        # Validate select/radio (single choice)
+        elif action_type in ['select', 'radio']:
+            options = action_item.action_options
+            if options and answer not in options:
+                # Check if "other" option is allowed
+                if not (action_item.is_other_option and answer == action_item.other_option_text):
+                    raise serializers.ValidationError(
+                        f"Invalid option for {action_item.label}: {answer}. Must be one of: {options}"
+                    )
+        
+        # Validate multiselect (multiple choices)
+        elif action_type == 'multiselect':
+            options = action_item.action_options
+            if options:
+                # Split by comma for multiple selections
+                selected = [opt.strip() for opt in str(answer).split(',')] if isinstance(answer, str) else [answer]
+                for option in selected:
+                    if option not in options:
+                        # Check if "other" option is allowed
+                        if not (action_item.is_other_option and option == action_item.other_option_text):
+                            raise serializers.ValidationError(
+                                f"Invalid option for {action_item.label}: {option}. Must be one of: {options}"
+                            )
+        
+        # Custom validation rules if provided
+        validation_rules = action_item.action_validation_rules
+        if validation_rules:
+            if 'min_length' in validation_rules and len(str(answer)) < validation_rules['min_length']:
+                raise serializers.ValidationError(
+                    f"Answer for {action_item.label} is too short. Minimum length: {validation_rules['min_length']}"
+                )
+            
+            if 'max_length' in validation_rules and len(str(answer)) > validation_rules['max_length']:
+                raise serializers.ValidationError(
+                    f"Answer for {action_item.label} is too long. Maximum length: {validation_rules['max_length']}"
+                )
+    
     def create(self, validated_data):
+        """Create a template submission record"""
         template_uuid = validated_data.pop('template_uuid')
         template = Template.objects.get(uuid=template_uuid)
         user = self.context['request'].user
         
+        # Set completion timestamp if completed
+        completed_at = None
+        if validated_data.get('is_completed', False):
+            completed_at = timezone.now()
+        
+        # Create submission record
         submission = TemplateSubmission.objects.create(
             template=template,
             user=user,
+            completed_at=completed_at,
             **validated_data
         )
         
-        # Create usage record
-        TemplateUsage.objects.create(
-            template=template,
-            user=user,
-            session_id=submission.session_id
-        )
+        # Create usage record - handle UserSession requirement
+        try:
+            # Try to get current session
+            from accounts.models import UserSession
+            request = self.context.get('request')
+            if hasattr(request, 'session'):
+                session_id = request.session.session_key
+                if not session_id:
+                    request.session.create()
+                    session_id = request.session.session_key
+                
+                session, _ = UserSession.objects.get_or_create(
+                    session_id=session_id,
+                    user=user
+                )
+                
+                TemplateUsage.objects.create(
+                    template=template,
+                    user=user,
+                    session_id=session
+                )
+        except ImportError:
+            # If UserSession is not available, just skip usage tracking
+            pass
+        except Exception as e:
+            # Log error but don't fail the submission creation
+            print(f"Error creating template usage: {str(e)}")
         
         return submission
+    
+    def update(self, instance, validated_data):
+        """Update a template submission record"""
+        # No need to revalidate template_uuid as it can't be changed
+        user = self.context['request'].user
+        
+        # Update submission data
+        if 'submission_data' in validated_data:
+            instance.submission_data = validated_data['submission_data']
+        
+        if 'label' in validated_data:
+            instance.label = validated_data['label']
+            
+        if 'description' in validated_data:
+            instance.description = validated_data['description']
+            
+        if 'generation_type' in validated_data:
+            instance.generation_type = validated_data['generation_type']
+            
+        if 'generation_script' in validated_data:
+            instance.generation_script = validated_data['generation_script']
+        
+        # Handle completion status changes
+        if validated_data.get('is_completed', False) and not instance.is_completed:
+            instance.is_completed = True
+            instance.completed_at = timezone.now()
+        
+        instance.save()
+        return instance
+

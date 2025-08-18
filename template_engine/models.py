@@ -196,7 +196,7 @@ class TemplateUsage(models.Model):
     template = models.ForeignKey(Template, on_delete=models.CASCADE, related_name='usages')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='template_usages')
     used_at = models.DateTimeField(auto_now_add=True)
-    session_id = models.ForeignKey(UserSession, on_delete=models.CASCADE, related_name='template_usages')
+    session_id = models.ForeignKey(UserSession, on_delete=models.CASCADE, related_name='template_usages', null=True, blank=True)
     data = models.JSONField(default=dict, blank=True, null=True)
 
     class Meta:
@@ -298,9 +298,15 @@ class TemplateSubmission(models.Model):
     uuid = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
     template = models.ForeignKey(Template, on_delete=models.CASCADE, related_name='submissions')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='template_submissions')
+    label = models.CharField(max_length=255, blank=True, null=True)
+    description = models.TextField(blank=True, null=True)
+    generation_type = models.CharField(max_length=255, choices=[('manual', 'Manual'), ('ai', 'AI')], default='manual')
+    generation_script = models.TextField(blank=True, null=True)
     submission_data = models.JSONField(default=dict) 
-    patient_id = models.CharField(max_length=255, blank=True, null=True)  # ID for associating with patient records
-    session_id = models.ForeignKey(UserSession, on_delete=models.CASCADE, related_name='template_submissions')
+    # patient_id = models.CharField(max_length=255, blank=True, null=True)  # ID for associating with patient records
+    # session_id = models.ForeignKey(UserSession, on_delete=models.CASCADE, related_name='template_submissions')
+    is_active = models.BooleanField(default=True)
+    is_deleted = models.BooleanField(default=False)
     is_completed = models.BooleanField(default=False)
     completed_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -313,7 +319,7 @@ class TemplateSubmission(models.Model):
         indexes = [
             models.Index(fields=['template']),
             models.Index(fields=['user']),
-            models.Index(fields=['session_id']),
+            # models.Index(fields=['session_id']),  # Remove this index since session_id field doesn't exist
             models.Index(fields=['is_completed']),
             models.Index(fields=['created_at']),
         ]
@@ -330,132 +336,65 @@ class TemplateSubmission(models.Model):
 
 # create object sample to create template
 """
- order = models.IntegerField(default=0)  # Order within the section
-    is_active = models.BooleanField(default=True)
-    layout = models.CharField(
-        max_length=50, 
-        choices=[
-            ('horizontal', 'Horizontal Layout'),
-            ('vertical', 'Vertical Layout'),
-            ('grid', 'Grid Layout')
-        ],
-        default='horizontal'
-    )  # How fields are arranged in this line
-    width_distribution = models.JSONField(default=list, blank=True)  # Width percentages for each field
 {
-    "name": "Template 1",
-    "description": "This is a template for a form",
-    "sections": [
-        {
-            "name": "Section 1",
-            "description": "This is a section for a form",
-            "order": 1,
-            "lines": [
-                {
-                    "label": "Your Name",
-                    "description": "Enter your name",
-                    "order": 1,
-                    "is_active": true,
-                    "layout": "horizontal",
-                    "width_distribution": [25, 25, 25, 25],
-                    "action_items": [
-                        {
-                            "action_type": "text",
-                            "action_options": [],
-                            "action_component": "",
-                            "action_placeholder_text": "Enter your name",
-                            "action_help_text": "This is a help text",
-                            "action_default_value": "John Doe",
-                            "action_validation_rules": {},
-                            "is_required": true,
-                            "order": 1,
-                            "width_percentage": 25,
-                        }
-                    ]
-                },
-                {
-                    "label": "Your Age",
-                    "description": "Enter your age",
-                    "order": 2,
-                    "is_active": true,
-                    "layout": "horizontal",
-                    "width_distribution": [25, 25, 25, 25],
-                    "action_items": [
-                        {
-                            "action_type": "number",
-                            "action_options": [],
-                            "action_component": "",
-                            "action_placeholder_text": "Enter your age",
-                            "action_help_text": "This is a help text",
-                            "action_default_value": "25",
-                            "action_validation_rules": {},
-                            "is_required": true,
-                            "order": 1,
-                            "width_percentage": 25,
-                        }
-                    ]
-                },
-                {
-                    "label": "Your Gender",
-                    "description": "Select your gender",
-                    "order": 3,
-                    "is_active": true,
-                    "layout": "horizontal",
-                    "width_distribution": [25, 25, 25, 25],
-                    "action_items": [
-                        {
-                            "action_type": "select",
-                            "action_options": ["Male", "Female"],
-                            "action_placeholder_text": "Select your gender",
-                            "is_other_option": true,
-                            "other_option_text": "Other",
-                            "action_help_text": "This is a help text",
-                            "action_default_value": "Male",
-                            "action_validation_rules": {},
-                            "is_required": true,
-                            "order": 1,
-                            "width_percentage": 25,
-                        }
-                    ]
-                },
-                {
-                    "label": "Pain in which tooth",
-                    "description": "Select the tooth that is in pain",
-                    "order": 4,
-                    "is_active": true,
-                    "layout": "horizontal",
-                    "width_distribution": [25, 25, 25, 25],
-                    "action_items": [
-                        {
-                            "action_type": "custom",
-                            "action_component": "teeth_chart",
-                            "action_placeholder_text": "Select the tooth that is in pain",
-                            "is_other_option": true,
-                            "other_option_text": "Other",
-                            "action_help_text": "This is a help text",
-                            "action_default_value": "1",
-                            "action_validation_rules": {},
-                            "is_required": true,
-                            "order": 1,
-                            "width_percentage": 25,
-                        },
-                        {
-                            "action_type": "custom",
-                            "action_component": "anesthesia_list",
-                            "action_placeholder_text": "Select the anesthesia",
-                            "is_other_option": true,
-                            "other_option_text": "Other",
-                            "action_help_text": "This is a help text",
-                            "action_default_value": "1",
-                            "action_validation_rules": {},
-                            "is_required": true,
-                            "order": 2,
-                            "width_percentage": 25,
-                        }
-                    ]
-                }
-            ]
-        }
-    ]
+    "label": "Generative Transcript",
+    "description": "This is a section for a form",
+    "generation_type": "manual", // manual, ai
+    "generation_script": "<span><p>Timestamp: 2025-08-06T21:56:14.071709Z</p> <p>Hi Doctor Today I was feeling a bit of pain in my tooth 1</p></span>", // if generation_type is ai, this is the script that will be used to generate the template else empty
+        "sections": [
+            {
+                "uuid": "5120b429-aeb9-47b3-aebc-e057a73aa250",
+                "name": "Section 1",
+                "lines": [
+                    {
+                        "uuid": "84f064d0-e95d-4246-886c-e5b5e1eace67",
+                        "label": "Your Name",
+                        "action_items": [
+                            {
+                                "uuid": "62b7534b-cbd8-4625-aff3-9b017380bea2",
+                                "answer":"Tusar Panja"
+                            }
+                        ],
+                    },
+                    {
+                        "uuid": "642d95ff-d172-489f-b2c9-18a14fbd7672",
+                        "label": "Your Age",
+                        "action_items": [
+                            {
+                                "uuid": "6e342f5f-31e9-44ae-8c11-bf74b16353a9",
+                                "answer":"25"
+                            }
+                        ],
+                    },
+                    {
+                        "uuid": "88b62b84-aae8-4a6c-87c8-6ce5fdf9736c",
+                        "label": "Your Gender",
+                        "action_items": [
+                            {
+                                "uuid": "8e975faa-d67e-41a5-830c-f1ccfbac0d9a",
+                                "answer":"Male"
+
+
+                            }
+                        ],
+                    },
+                    {
+                        "uuid": "77c84dea-cfed-47f5-93a2-c9565967f590",
+                        "label": "Pain in which tooth",
+                        "action_items": [
+                            {
+                                "uuid": "091e23b7-3353-49d4-89d6-7c56770da56a",
+                                "answer":"1"
+                            },
+                            {
+                                "uuid": "379abb95-c90c-4435-9b90-516b84a4a09a",
+                                "answer":"nitrous"
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
 }
 """
