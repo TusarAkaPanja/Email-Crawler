@@ -296,17 +296,88 @@ class ChangePasswordSerializer(serializers.Serializer):
 
 class UserDetailsSerializer(serializers.ModelSerializer):
     """Serializer for user details/extended profile information"""
+    country_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
+    state_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
+    timezone_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
     
     class Meta:
         model = UserDetails
         fields = [
             'phone_country_code', 'phone_number', 'is_phone_verified',
             'alternate_email', 'address_line_1', 'address_line_2', 'city',
-            'state', 'postal_code', 'country', 'license_number', 'specialization',
+            'postal_code', 'license_number', 'specialization',
             'years_of_experience', 'profile_picture', 'date_of_birth', 'gender',
-            'timezone', 'language', 'notification_preferences'
+            'language', 'notification_preferences',
+            'country_uuid', 'state_uuid', 'timezone_uuid'
         ]
         read_only_fields = ['is_phone_verified']
+    
+    def validate_country_uuid(self, value):
+        """Validate country UUID"""
+        if value:
+            try:
+                return Country.objects.get(uuid=value)
+            except Country.DoesNotExist:
+                raise serializers.ValidationError("Country not found.")
+        return None
+    
+    def validate_state_uuid(self, value):
+        """Validate state UUID"""
+        if value:
+            try:
+                return State.objects.get(uuid=value)
+            except State.DoesNotExist:
+                raise serializers.ValidationError("State not found.")
+        return None
+    
+    def validate_timezone_uuid(self, value):
+        """Validate timezone UUID"""
+        if value:
+            try:
+                from others.models import Timezone
+                return Timezone.objects.get(uuid=value)
+            except Timezone.DoesNotExist:
+                raise serializers.ValidationError("Timezone not found.")
+        return None
+    
+    def create(self, validated_data):
+        """Create user details with foreign key assignments"""
+        country = validated_data.pop('country_uuid', None)
+        state = validated_data.pop('state_uuid', None)
+        timezone = validated_data.pop('timezone_uuid', None)
+        
+        user_details = UserDetails.objects.create(**validated_data)
+        
+        if country:
+            user_details.country = country
+        if state:
+            user_details.state = state
+        if timezone:
+            user_details.timezone = timezone
+        
+        user_details.save()
+        return user_details
+    
+    def update(self, instance, validated_data):
+        """Update user details with foreign key assignments"""
+        country = validated_data.pop('country_uuid', None)
+        state = validated_data.pop('state_uuid', None)
+        timezone = validated_data.pop('timezone_uuid', None)
+        
+        # Update regular fields
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        
+        # Update foreign key fields
+        if country is not None:
+            instance.country = country
+        if state is not None:
+            instance.state = state
+        if timezone is not None:
+            instance.timezone = timezone
+        
+        instance.save()
+        return instance
 
 
 class UserProfileUpdateSerializer(serializers.ModelSerializer):
@@ -318,18 +389,21 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
         fields = [
             'first_name', 'middle_name', 'last_name', 'details'
         ]
+    
     def validate_details(self, value):
+        """Validate details data"""
         if value:
-            # email is not updatable
+            # email is not updatable through details
             if value.get('email'):
-                raise serializers.ValidationError("Email is not updatable.")
-            # phone number is updatable
+                raise serializers.ValidationError("Email is not updatable through details.")
+            
+            # phone number validation
             if value.get('phone_number'):
                 if not value.get('phone_country_code'):
                     raise serializers.ValidationError("Phone country code is required when phone number is provided.")
-                 # update is_phone_verified to False if phone number is provided
-                if not value.get('is_phone_verified'):
-                    value['is_phone_verified'] = False
+                # Reset phone verification when phone number is updated
+                value['is_phone_verified'] = False
+                
             return value
         return None
 
@@ -377,9 +451,15 @@ class UserProfileDetailSerializer(serializers.ModelSerializer):
                 'address_line_1': details.address_line_1,
                 'address_line_2': details.address_line_2,
                 'city': details.city,
-                'state': details.state,
+                'state': {
+                    'uuid': str(details.state.uuid),
+                    'name': details.state.name,
+                } if details.state else None,
                 'postal_code': details.postal_code,
-                'country': details.country,
+                'country': {
+                    'uuid': str(details.country.uuid),
+                    'name': details.country.name,
+                } if details.country else None,
                 'license_number': details.license_number,
                 'specialization': details.specialization,
                 'years_of_experience': details.years_of_experience,
@@ -418,7 +498,6 @@ class UserProfileDetailSerializer(serializers.ModelSerializer):
                 'state': {
                     'uuid': organization_membership.organization.state.uuid,
                     'name': organization_membership.organization.state.name,
-                    'code': organization_membership.organization.state.iso_code_2
                 } if organization_membership.organization.state else None,
                 'postal_code': organization_membership.organization.postal_code,
                 'country': {
