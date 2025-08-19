@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from django.contrib.auth.password_validation import validate_password
-from .models import User, UserRoles, Organization, OrganizationMember
+from .models import User, UserRoles, Organization, OrganizationMember, UserDetails
 from django.utils import timezone
 from utils.crypto_utils import PasswordCrypto
 from django.core.exceptions import ValidationError
@@ -292,6 +292,171 @@ class ChangePasswordSerializer(serializers.Serializer):
                 raise serializers.ValidationError("Invalid password format or weak password.")
         
         return attrs
+
+
+class UserDetailsSerializer(serializers.ModelSerializer):
+    """Serializer for user details/extended profile information"""
+    
+    class Meta:
+        model = UserDetails
+        fields = [
+            'phone_country_code', 'phone_number', 'is_phone_verified',
+            'alternate_email', 'address_line_1', 'address_line_2', 'city',
+            'state', 'postal_code', 'country', 'license_number', 'specialization',
+            'years_of_experience', 'profile_picture', 'date_of_birth', 'gender',
+            'timezone', 'language', 'notification_preferences'
+        ]
+        read_only_fields = ['is_phone_verified']
+
+
+class UserProfileUpdateSerializer(serializers.ModelSerializer):
+    """Serializer for updating user profile information"""
+    details = UserDetailsSerializer(required=False)
+    
+    class Meta:
+        model = User
+        fields = [
+            'first_name', 'middle_name', 'last_name', 'details'
+        ]
+    def validate_details(self, value):
+        if value:
+            # email is not updatable
+            if value.get('email'):
+                raise serializers.ValidationError("Email is not updatable.")
+            # phone number is updatable
+            if value.get('phone_number'):
+                if not value.get('phone_country_code'):
+                    raise serializers.ValidationError("Phone country code is required when phone number is provided.")
+                 # update is_phone_verified to False if phone number is provided
+                if not value.get('is_phone_verified'):
+                    value['is_phone_verified'] = False
+            return value
+        return None
+
+    def update(self, instance, validated_data):
+        """Update user and user details"""
+        details_data = validated_data.pop('details', None)
+        
+        # Update user fields
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+        
+        # Update or create user details
+        if details_data:
+            user_details, created = UserDetails.objects.get_or_create(user=instance)
+            for attr, value in details_data.items():
+                setattr(user_details, attr, value)
+            user_details.save()
+        
+        return instance
+
+
+class UserProfileDetailSerializer(serializers.ModelSerializer):
+    """Enhanced serializer for user profile information with detailed user details"""
+    role = serializers.SerializerMethodField()
+    organization_details = serializers.SerializerMethodField()
+    details = serializers.SerializerMethodField()
+    
+    def get_role(self, obj):
+        return {
+            'name': obj.role.name,
+            'display_name': obj.role.display_name,
+            'description': obj.role.description
+        }
+    
+    def get_details(self, obj):
+        """Get user details if available"""
+        try:
+            details = obj.details
+            return {
+                'phone_country_code': details.phone_country_code,
+                'phone_number': details.phone_number,
+                'is_phone_verified': details.is_phone_verified,
+                'alternate_email': details.alternate_email,
+                'address_line_1': details.address_line_1,
+                'address_line_2': details.address_line_2,
+                'city': details.city,
+                'state': details.state,
+                'postal_code': details.postal_code,
+                'country': details.country,
+                'license_number': details.license_number,
+                'specialization': details.specialization,
+                'years_of_experience': details.years_of_experience,
+                'profile_picture': details.profile_picture.url if details.profile_picture else None,
+                'date_of_birth': details.date_of_birth,
+                'gender': details.gender,
+                'timezone': {
+                    'uuid': str(details.timezone.uuid),
+                    'name': details.timezone.name,
+                    'utc_offset': details.timezone.utc_offset
+                } if details.timezone else None,
+                'language': details.language,
+                'notification_preferences': details.notification_preferences,
+            }
+        except UserDetails.DoesNotExist:
+            return None
+
+    def get_organization_details(self, obj):
+        """Get organization details for the user if not superadmin"""
+        # Superadmin users don't belong to specific organizations
+        if obj.role.name == 'superadmin':
+            return None
+            
+        organization_membership = obj.organization_memberships.filter(is_active=True).first()
+        if organization_membership:
+            return {
+                'uuid': str(organization_membership.organization.uuid),
+                'name': organization_membership.organization.name,
+                'type': organization_membership.organization.organization_type,
+                'email': organization_membership.organization.email,
+                'phone': organization_membership.organization.phone,
+                'website': organization_membership.organization.website,
+                'address_line_1': organization_membership.organization.address_line_1,
+                'address_line_2': organization_membership.organization.address_line_2,
+                'city': organization_membership.organization.city,
+                'state': {
+                    'uuid': organization_membership.organization.state.uuid,
+                    'name': organization_membership.organization.state.name,
+                    'code': organization_membership.organization.state.iso_code_2
+                } if organization_membership.organization.state else None,
+                'postal_code': organization_membership.organization.postal_code,
+                'country': {
+                    'uuid': organization_membership.organization.country.uuid,
+                    'name': organization_membership.organization.country.name,
+                } if organization_membership.organization.country else None,
+                'license_number': organization_membership.organization.license_number,
+                'tax_id': organization_membership.organization.tax_id,
+                'timezone': {
+                    'uuid': organization_membership.organization.timezone.uuid,
+                    'name': organization_membership.organization.timezone.name,
+                    'utc_offset': organization_membership.organization.timezone.utc_offset
+                } if organization_membership.organization.timezone else None,
+                'currency': {
+                    'uuid': organization_membership.organization.currency.uuid,
+                    'name': organization_membership.organization.currency.name,
+                } if organization_membership.organization.currency else None,
+                'language': organization_membership.organization.language,
+                'is_active': organization_membership.organization.is_active,
+                'is_verified': organization_membership.organization.is_verified,
+                'status': organization_membership.status,
+                'is_primary': organization_membership.is_primary,
+                'employee_id': organization_membership.employee_id,
+                'department': organization_membership.department,
+                'job_title': organization_membership.job_title,
+                'start_date': organization_membership.start_date,
+                'joined_at': organization_membership.joined_at,
+            }
+        return None
+
+    class Meta:
+        model = User
+        fields = [
+            'uuid', 'email', 'first_name', 'middle_name', 'last_name', 'role',
+            'organization_details', 'details', 'is_active', 'is_email_verified', 
+            'created_at', 'updated_at', 'is_system_generated_password'
+        ]
+        read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified']
 # name = models.CharField(max_length=255)
 #     slug = models.SlugField(max_length=255, unique=True, blank=True)
 #     organization_type = models.CharField(max_length=50, choices=ORGANIZATION_TYPES)

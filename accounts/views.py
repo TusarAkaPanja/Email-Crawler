@@ -12,8 +12,8 @@ from utils.organization_utils import get_organization_for_user
 from .models import User, UserRoles, Organization, OrganizationMember
 from .serializers import (
     UserSerializer, UserCreateSerializer, UserUpdateSerializer,
-    UserProfileSerializer, ChangePasswordSerializer,
-    OrganizationSerializer, OrganizationListSerializer,
+    UserProfileSerializer, UserProfileUpdateSerializer, UserProfileDetailSerializer,
+    ChangePasswordSerializer, OrganizationSerializer, OrganizationListSerializer,
     OrganizationMemberSerializer
 )
 from authentication.permissions import HasRoles, IsPracticeManagerOrAdmin, IsSuperAdmin
@@ -285,11 +285,12 @@ class UserDetailView(APIView):
 
 class UserProfileView(APIView):
     """User profile management"""
-    serializer_class = UserProfileSerializer
+    serializer_class = UserProfileDetailSerializer
     permission_classes = [permissions.IsAuthenticated, HasRoles]
     required_roles = ['practice_manager', 'superadmin', 'dentist']
     
     def get(self, request):
+        """Get user profile with detailed information"""
         try:
             serializer = self.serializer_class(request.user)
             return APIResponseBuilder.success(
@@ -306,6 +307,74 @@ class UserProfileView(APIView):
             return APIResponseBuilder.error(
                 errors=str(e),
                 message="An error occurred while fetching user profile",
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    @transaction.atomic
+    def put(self, request):
+        """Update user profile information"""
+        try:
+            serializer = UserProfileUpdateSerializer(
+                request.user, 
+                data=request.data, 
+                partial=False,
+                context={'request': request}
+            )
+            
+            if serializer.is_valid():
+                updated_user = serializer.save()
+                
+                # Return updated profile using detail serializer
+                response_serializer = UserProfileDetailSerializer(updated_user)
+                return APIResponseBuilder.success(
+                    message="Profile updated successfully",
+                    data=response_serializer.data
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+            
+        except Exception as e:
+            return APIResponseBuilder.error(
+                errors=str(e),
+                message="An error occurred while updating profile",
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    @transaction.atomic
+    def patch(self, request):
+        """Partially update user profile information"""
+        try:
+            serializer = UserProfileUpdateSerializer(
+                request.user, 
+                data=request.data, 
+                partial=True,
+                context={'request': request}
+            )
+            
+            if serializer.is_valid():
+                updated_user = serializer.save()
+                
+                # Return updated profile using detail serializer
+                response_serializer = UserProfileDetailSerializer(updated_user)
+                return APIResponseBuilder.success(
+                    message="Profile updated successfully",
+                    data=response_serializer.data
+                )
+            
+            return APIResponseBuilder.error(
+                message="Validation failed",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+            
+        except Exception as e:
+            return APIResponseBuilder.error(
+                errors=str(e),
+                message="An error occurred while updating profile",
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
