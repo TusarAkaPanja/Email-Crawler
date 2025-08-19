@@ -610,6 +610,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
     """
     Serializer for Organization model
     """
+    uuid = serializers.UUIDField(required=False, allow_null=True)
     name = serializers.CharField(required=True)
     organization_type = serializers.CharField(required=True)
     email = serializers.EmailField(required=False, allow_blank=True)
@@ -640,6 +641,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Organization
         fields = [
+            'uuid',
             'name', 'organization_type', 
             'email', 'phone', 'website',
             'address_line_1', 'address_line_2', 'city', 'state_uuid', 
@@ -650,8 +652,36 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'primary_user_uuid',
             'state_object', 'country_object', 'timezone_object', 'currency_object'
         ]
-        read_only_fields = ['created_at', 'updated_at', 'is_active', 'is_verified',
+        read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_active', 'is_verified',
                             'state_object', 'country_object', 'timezone_object', 'currency_object']
+        
+    # if user is not superadmin and already have an organization, then they cannot create a new organization
+    def validate(self, attrs):
+        request = self.context.get('request')
+        if request and request.user:
+            user = request.user
+           
+            # Only superadmins can create multiple organizations
+            if user.role.name != 'superadmin':
+                # Check if user has already created an organization
+                existing_organization = Organization.objects.filter(created_by=user, is_active=True).first()
+                
+                # Also check if user is already a primary member of any organization
+                existing_membership = OrganizationMember.objects.filter(
+                    user=user, 
+                    is_active=True, 
+                    is_primary=True
+                ).first()
+                
+                if existing_organization or existing_membership:
+                    raise serializers.ValidationError("You already have an organization. You cannot create a new organization.")
+            
+            # Practice managers cannot select primary user (they become primary automatically)
+            if user.role.name == 'practice_manager':
+                if 'primary_user_uuid' in attrs:
+                    raise serializers.ValidationError("Practice managers cannot select primary user. They automatically become the primary member.")
+        
+        return attrs
 
     def validate_organization_type(self, value):
         """Validate organization type against model choices"""
@@ -737,23 +767,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError("User not found.")
         return value
 
-    def validate(self, attrs):
-        """Validate based on user role"""
-        request = self.context.get('request')
-        if request and request.user:
-            user = request.user
-            
-            # Superadmin can optionally select a primary user
-            if user.role.name == 'superadmin':
-                # primary_user_uuid is optional for superadmin
-                pass
-            
-            # Practice managers cannot select primary user (they become primary automatically)
-            elif user.role.name == 'practice_manager':
-                if 'primary_user_uuid' in attrs:
-                    raise serializers.ValidationError("Practice managers cannot select primary user. They automatically become the primary member.")
-        
-        return attrs
+
 
     def create(self, validated_data):
         """Create organization and handle membership based on user role"""

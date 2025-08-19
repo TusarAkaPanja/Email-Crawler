@@ -421,11 +421,26 @@ class ChangePasswordView(APIView):
 
 
 
+import math
+
 class OrganizationListView(APIView):
     """
     List user's organizations with comprehensive details and statistics
     - Practice Manager: Organizations they belong to
     - Super Admin: All organizations with full statistics
+    
+    Supports pagination and filtering:
+    - page: Page number (default: 1)
+    - page_size: Number of items per page (default: 10)
+    - name: Filter by organization name
+    - organization_type: Filter by organization type
+    - is_active: Filter by active status (true/false)
+    - is_verified: Filter by verification status (true/false)
+    - created_from: Filter by created date (YYYY-MM-DD)
+    - created_to: Filter by created date (YYYY-MM-DD)
+    - sort_by: Field to sort by (default: created_at)
+    - sort_order: Sort order (asc/desc, default: desc)
+    - search: Search by organization name , location, website, email, phone, license_number, tax_id, established_date
     """
     permission_classes = [permissions.IsAuthenticated, HasRoles]
     required_roles = ['practice_manager', 'superadmin']
@@ -434,6 +449,27 @@ class OrganizationListView(APIView):
         try:
             user = request.user
             last_month_date = timezone.now() - timedelta(days=30)
+            
+            # Parse pagination parameters
+            page = int(request.query_params.get('page', 1))
+            page_size = int(request.query_params.get('page_size', 10))
+            
+            # Parse filtering parameters
+            name_filter = request.query_params.get('name')
+            org_type_filter = request.query_params.get('organization_type')
+            is_active_filter = request.query_params.get('is_active')
+            is_verified_filter = request.query_params.get('is_verified')
+            created_from = request.query_params.get('created_from')
+            created_to = request.query_params.get('created_to')
+
+            # search filter
+            search_filter = request.query_params.get('search')
+            
+            # Parse sorting parameters
+            sort_by = request.query_params.get('sort_by', 'created_at')
+            sort_order = request.query_params.get('sort_order', 'desc')
+            sort_prefix = '-' if sort_order.lower() == 'desc' else ''
+            sort_field = f"{sort_prefix}{sort_by}"
             
             if user.role.name == UserRoles.SUPERADMIN:
                 # Get comprehensive statistics for all organizations
@@ -468,8 +504,46 @@ class OrganizationListView(APIView):
                     )
                 )
                 
+                # Base queryset with filtering
+                queryset = Organization.objects.all()
+                
+                # Apply filters
+                if name_filter:
+                    queryset = queryset.filter(name__icontains=name_filter)
+                if org_type_filter:
+                    queryset = queryset.filter(organization_type=org_type_filter)
+                if is_active_filter is not None:
+                    is_active_bool = is_active_filter.lower() == 'true'
+                    queryset = queryset.filter(is_active=is_active_bool)
+                if is_verified_filter is not None:
+                    is_verified_bool = is_verified_filter.lower() == 'true'
+                    queryset = queryset.filter(is_verified=is_verified_bool)
+                if created_from:
+                    queryset = queryset.filter(created_at__gte=created_from)
+                if created_to:
+                    queryset = queryset.filter(created_at__lte=created_to)
+                if search_filter:
+                    queryset = queryset.filter(
+                        Q(name__icontains=search_filter) |
+                        Q(email__icontains=search_filter) |
+                        Q(phone__icontains=search_filter) |
+                        Q(website__icontains=search_filter) |
+                        Q(license_number__icontains=search_filter) |
+                        Q(tax_id__icontains=search_filter)
+                    )
+                # Apply sorting
+                queryset = queryset.order_by(sort_field)
+                
+                # Get total count for pagination
+                total_count = queryset.count()
+                total_pages = math.ceil(total_count / page_size)
+                
+                # Apply pagination
+                start = (page - 1) * page_size
+                end = start + page_size
+                
                 # Get all organizations with detailed member information
-                organizations = Organization.objects.all().prefetch_related(
+                organizations = queryset.prefetch_related(
                     'members', 
                     'members__user', 
                     'members__user__role'
@@ -480,7 +554,7 @@ class OrganizationListView(APIView):
                     dentist_count=Count('members', filter=Q(members__is_active=True, members__user__role__name='dentist')),
                     practice_manager_count=Count('members', filter=Q(members__is_active=True, members__user__role__name='practice_manager')),
                     members_joined_last_month=Count('members', filter=Q(members__joined_at__gte=last_month_date))
-                )
+                )[start:end]
                 
                 # Serialize organizations with enhanced data
                 org_data = []
@@ -547,6 +621,14 @@ class OrganizationListView(APIView):
                     message="Organizations fetched successfully",
                     data={
                         'organizations': org_data,
+                        'pagination': {
+                            'page': page,
+                            'page_size': page_size,
+                            'total_items': total_count,
+                            'total_pages': total_pages,
+                            'has_next': page < total_pages,
+                            'has_previous': page > 1
+                        },
                         'statistics': {
                             'total_organizations': org_stats['total_organizations'],
                             'total_organizations_created_last_month': org_stats['total_organizations_created_last_month'],
@@ -564,10 +646,46 @@ class OrganizationListView(APIView):
                 # Get organizations where user is a member
                 user_organizations = user.get_organizations()
                 
+                # Base queryset with filtering
+                queryset = Organization.objects.filter(
+                    id__in=[org.id for org in user_organizations],
+                    is_active=True
+                )
+                
+                # Apply filters
+                if name_filter:
+                    queryset = queryset.filter(name__icontains=name_filter)
+                if org_type_filter:
+                    queryset = queryset.filter(organization_type=org_type_filter)
+                if is_verified_filter is not None:
+                    is_verified_bool = is_verified_filter.lower() == 'true'
+                    queryset = queryset.filter(is_verified=is_verified_bool)
+                if created_from:
+                    queryset = queryset.filter(created_at__gte=created_from)
+                if created_to:
+                    queryset = queryset.filter(created_at__lte=created_to)
+                if search_filter:
+                    queryset = queryset.filter(
+                        Q(name__icontains=search_filter) |
+                        Q(email__icontains=search_filter) |
+                        Q(phone__icontains=search_filter) |
+                        Q(website__icontains=search_filter) |
+                        Q(license_number__icontains=search_filter) |
+                        Q(tax_id__icontains=search_filter)
+                    )
+                # Apply sorting
+                queryset = queryset.order_by(sort_field)
+                
+                # Get total count for pagination
+                total_count = queryset.count()
+                total_pages = math.ceil(total_count / page_size)
+                
+                # Apply pagination
+                start = (page - 1) * page_size
+                end = start + page_size
+                
                 # Get detailed organization data
-                organizations = Organization.objects.filter(
-                    id__in=[org.id for org in user_organizations]
-                ).prefetch_related(
+                organizations = queryset.prefetch_related(
                     'members', 
                     'members__user', 
                     'members__user__role'
@@ -578,7 +696,7 @@ class OrganizationListView(APIView):
                     dentist_count=Count('members', filter=Q(members__is_active=True, members__user__role__name='dentist')),
                     practice_manager_count=Count('members', filter=Q(members__is_active=True, members__user__role__name='practice_manager')),
                     members_joined_last_month=Count('members', filter=Q(members__joined_at__gte=last_month_date))
-                )
+                )[start:end]
                 
                 # Serialize organizations with enhanced data
                 org_data = []
@@ -659,7 +777,15 @@ class OrganizationListView(APIView):
                 return APIResponseBuilder.success(
                     message="Organizations fetched successfully",
                     data={
-                        'organizations': org_data
+                        'organizations': org_data,
+                        'pagination': {
+                            'page': page,
+                            'page_size': page_size,
+                            'total_items': total_count,
+                            'total_pages': total_pages,
+                            'has_next': page < total_pages,
+                            'has_previous': page > 1
+                        }
                     }
                 )
             
