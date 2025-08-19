@@ -566,7 +566,8 @@ class OrganizationListView(APIView):
                 
                 # Get detailed organization data
                 organizations = Organization.objects.filter(
-                    id__in=[org.id for org in user_organizations]
+                    id__in=[org.id for org in user_organizations],
+                    is_active=True
                 ).prefetch_related(
                     'members', 
                     'members__user', 
