@@ -7,6 +7,48 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def send_twofa_verification_email(user, otp_code, expiry_minutes=10):
+    """
+    Send 2FA verification email to user
+    """
+    try:
+        context = {
+            'user': user,
+            'otp_code': otp_code,
+            'frontend_url': getattr(settings, 'FRONTEND_URL', 'http://localhost:3000')
+        }
+        
+        html_template = get_template('emails/twofa_verification.html')
+        html_content = html_template.render(context)
+        text_content = strip_tags(html_content)
+        
+        # Create plain text version
+        text_content = f"""
+        Hello {user.first_name or 'there'}!
+        To login to your account, please enter the verification code below.
+        Verification Code: {otp_code}
+        Important: This verification code will expire in {expiry_minutes} minutes for security reasons.
+        If you didn't request this verification code, please ignore this email.
+        Best regards,
+        The CliniDent Team
+        """
+
+        email = EmailMultiAlternatives(
+            subject='2FA Verification - CliniDent',
+            body=text_content,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[user.email]
+        )
+        email.attach_alternative(html_content, "text/html")
+        email.send()
+
+        logger.info(f"2FA verification email sent to {user.email}")
+        return True
+        
+    except Exception as e:
+        logger.error(f"Error sending 2FA verification email to {user.email}: {str(e)}")
+        return False
+
 def send_verification_email(user, otp_code, expiry_minutes=10   ):
     """
     Send email verification email with OTP to user

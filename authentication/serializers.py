@@ -15,6 +15,7 @@ User = get_user_model()
 class LoginSerializer(TokenObtainPairSerializer):
     """
     Custom login serializer with enhanced validation
+    if 2fa is enabled, then user will receive otp code in email 
     """
     email = serializers.EmailField(required=True)
     password = serializers.CharField(required=True, write_only=True)
@@ -58,6 +59,20 @@ class LoginSerializer(TokenObtainPairSerializer):
                 raise serializers.ValidationError(
                     'Invalid password format. Please ensure password is properly encrypted or use plain text for development.'
                 )
+        
+        # Try to authenticate the user to check credentials
+        try:
+            user = User.objects.get(email=email)
+            
+            # Check if 2FA is enabled for this user - if so, we'll handle auth differently
+            if user.is_2fa_enabled:
+                # Store the user in attrs for the view to use
+                attrs['user'] = user
+                attrs['requires_2fa'] = True
+            
+        except User.DoesNotExist:
+            # Don't reveal if the user exists or not
+            pass
         
         return attrs
     
@@ -473,7 +488,7 @@ class VerifyOTPSerializer(serializers.Serializer):
         ('password_reset', 'Password Reset'),
         ('two_factor', 'Two Factor Authentication'),
         ('organization_invite', 'Organization Invitation'),
-    ])
+    ], required=True)
     
     def validate(self, attrs):
         email = attrs.get('email')
@@ -501,6 +516,37 @@ class VerifyOTPSerializer(serializers.Serializer):
             is_used=True  # It was marked as used by verify_otp
         )
         
+        return attrs
+
+
+class ResendOTPSerializer(serializers.Serializer):
+    """
+    Serializer for resending any OTP type
+    """
+    email = serializers.EmailField(required=True)
+    otp_type = serializers.ChoiceField(choices=[
+        ('email_verification', 'Email Verification'),
+        ('phone_verification', 'Phone Verification'),
+        ('password_reset', 'Password Reset'),
+        ('two_factor', 'Two Factor Authentication'),
+        ('organization_invite', 'Organization Invitation'),
+    ], required=True)
+    
+    def validate(self, attrs):
+        email = attrs.get('email')
+        otp_type = attrs.get('otp_type')
+        
+        try:
+            user = User.objects.get(email=email, is_active=True)
+        except User.DoesNotExist:
+            raise serializers.ValidationError({"email": "User with this email does not exist."})
+        
+        # For email verification, check if email is already verified
+        if otp_type == 'email_verification' and user.is_email_verified:
+            raise serializers.ValidationError({"email": "Email is already verified."})
+        
+        # Store user in validated data for the view
+        attrs['user'] = user
         return attrs
 
 

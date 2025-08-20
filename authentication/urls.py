@@ -22,11 +22,16 @@ urlpatterns = [
 
     # Verify Any OTP
     path('verify-otp/', views.VerifyOTPView.as_view(), name='verify_otp'), # verify otp
+    path('resend-otp/', views.ResendOTPView.as_view(), name='resend_otp'), # resend otp
     
     # Device and Location Management
     path('force-logout-all-devices/', views.ForceLogoutAllDevicesView.as_view(), name='force_logout_all_devices'), # force logout all devices
     # path('verify-location-otp/', views.VerifyLocationOTPView.as_view(), name='verify_location_otp'), # verify location otp
     
+    # 2FA Management
+    path('enable-2fa/', views.Enable2FAView.as_view(), name='enable_2fa'), # enable 2fa
+    path('disable-2fa/', views.Disable2FAView.as_view(), name='disable_2fa'), # disable 2fa
+
     # Session Management
     path('sessions/', views.UserSessionsView.as_view(), name='user_sessions'),
     path('end-session/<uuid:uuid>/', views.EndSessionView.as_view(), name='end_session'),

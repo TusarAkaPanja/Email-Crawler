@@ -157,6 +157,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     # Role - defaults to practice_manager
     role = models.ForeignKey(UserRoles, on_delete=models.PROTECT, related_name='users')
     
+    # 2FA fields
+    is_2fa_enabled = models.BooleanField(default=False)    
+    
     # Status fields
     is_active = models.BooleanField(default=True)
     is_superuser = models.BooleanField(default=False)
