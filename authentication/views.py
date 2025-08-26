@@ -262,7 +262,8 @@ class CustomTokenObtainPairView(APIView):
                 user_data = UserSerializer(authenticated_user).data
                 user_data['role'] = {
                     'name': authenticated_user.role.name,
-                    'display_name': authenticated_user.role.display_name
+                    'display_name': authenticated_user.role.display_name,
+                    'is_2fa_enabled': authenticated_user.is_2fa_enabled
                 }
                 
                 response_data = {
