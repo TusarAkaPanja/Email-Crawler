@@ -24,8 +24,8 @@ class InventoryAccessUtils:
             return True
         
         # Practice managers and dentists can only access their own organization's inventory
-        if hasattr(user, 'organization') and user.organization:
-            return user.organization.uuid == organization.uuid
+        if user.get_organizations().first():
+            return user.get_organizations().first().uuid == organization.uuid
         
         return False
     
@@ -49,9 +49,9 @@ class InventoryAccessUtils:
         # Practice managers can modify inventory in their organization
         if user.role.name == 'practice_manager':
             if inventory_item:
-                return inventory_item.organization.uuid == user.organization.uuid
+                return inventory_item.organization.uuid == user.get_organizations().first().uuid
             elif inventory_category:
-                return inventory_category.organization.uuid == user.organization.uuid
+                return inventory_category.organization.uuid == user.get_organizations().first().uuid
         
         # Dentists can only modify inventory they created
         if user.role.name == 'dentist':

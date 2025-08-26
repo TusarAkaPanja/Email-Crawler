@@ -53,7 +53,7 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['uuid', 'email', 'first_name', 'last_name', 'role', 'organization_details',
-                 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password']
+                 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password', 'is_2fa_enabled']
         read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified', 'role', 'organization_details']
 
 """Create a new user with any organization or with organization , if practice_manager create user it must be in their organization. Also generate a random password and send it to the user's email"""
@@ -259,7 +259,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['uuid', 'email', 'first_name', 'last_name', 'role', 
-                 'organization_details', 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password']
+                 'organization_details', 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password', 'is_2fa_enabled']
         read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified']
 
 
@@ -533,7 +533,7 @@ class UserProfileDetailSerializer(serializers.ModelSerializer):
         fields = [
             'uuid', 'email', 'first_name', 'middle_name', 'last_name', 'role',
             'organization_details', 'details', 'is_active', 'is_email_verified', 
-            'created_at', 'updated_at', 'is_system_generated_password'
+            'created_at', 'updated_at', 'is_system_generated_password', 'is_2fa_enabled'
         ]
         read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified']
 # name = models.CharField(max_length=255)

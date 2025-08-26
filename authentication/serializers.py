@@ -620,7 +620,7 @@ class UserInfoSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'uuid', 'email', 'first_name', 'middle_name', 'last_name',
             'full_name', 'role', 'role_display', 'is_email_verified',
-            'last_login', 'created_at', 'organizations', 'primary_organization'
+            'last_login', 'created_at', 'organizations', 'primary_organization', 'is_2fa_enabled'
         ]
         read_only_fields = ['id', 'uuid', 'email', 'last_login', 'created_at']
     

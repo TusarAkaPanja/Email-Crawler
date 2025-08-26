@@ -40,12 +40,12 @@ class InventoryCategoryListView(APIView):
                 )
             else:
                 # Practice managers and dentists see categories in their organization
-                if not hasattr(user, 'organization') or not user.organization:
+                organization = user.get_organizations().first()
+                if not organization:
                     return APIResponseBuilder.error(
                         message="User is not associated with any organization",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
-                organization = user.organization
 
                 # Check access permissions
                 if not InventoryAccessUtils.can_access_inventory(user, organization):
@@ -145,12 +145,12 @@ class InventoryCategoryCreateView(APIView):
                         status_code=status.HTTP_404_NOT_FOUND
                     )
             else:
-                if not hasattr(user, 'organization') or not user.organization:
+                organization = user.get_organizations().first()
+                if not organization:
                     return APIResponseBuilder.error(
                         message="User is not associated with any organization",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
-                organization = user.organization
             
             # Check access permissions
             if not InventoryAccessUtils.can_access_inventory(user, organization):
@@ -228,12 +228,13 @@ class InventoryCategoryDetailView(APIView):
                 pass
             else:
                 # Practice manager and dentist can access categories in their organization
-                if not hasattr(user, 'organization') or not user.organization:
+                organization = user.get_organizations().first()
+                if not organization:
                     return APIResponseBuilder.error(
                         message="User is not associated with any organization",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
-                if category.organization.uuid != user.organization.uuid:
+                if category.organization.uuid != organization.uuid:
                     return APIResponseBuilder.error(
                         message="Access denied to this inventory category",
                         status_code=status.HTTP_403_FORBIDDEN
@@ -277,12 +278,13 @@ class InventoryCategoryDetailView(APIView):
                 pass
             else:
                 # Practice manager can modify categories in their organization
-                if not hasattr(user, 'organization') or not user.organization:
+                organization = user.get_organizations().first()
+                if not organization:
                     return APIResponseBuilder.error(
                         message="User is not associated with any organization",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
-                if category.organization.uuid != user.organization.uuid:
+                if category.organization.uuid != organization.uuid:
                     return APIResponseBuilder.error(
                         message="Access denied to modify this inventory category",
                         status_code=status.HTTP_403_FORBIDDEN
@@ -344,12 +346,13 @@ class InventoryCategoryDetailView(APIView):
                 pass
             else:
                 # Practice manager can delete categories in their organization
-                if not hasattr(user, 'organization') or not user.organization:
+                organization = user.get_organizations().first()
+                if not organization:
                     return APIResponseBuilder.error(
                         message="User is not associated with any organization",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
-                if category.organization.uuid != user.organization.uuid:
+                if category.organization.uuid != organization.uuid:
                     return APIResponseBuilder.error(
                         message="Access denied to delete this inventory category",
                         status_code=status.HTTP_403_FORBIDDEN
@@ -404,12 +407,12 @@ class InventoryItemListView(APIView):
                 )
             else:
                 # Practice managers and dentists see items in their organization
-                if not hasattr(user, 'organization') or not user.organization:
+                organization = user.get_organizations().first()
+                if not organization:
                     return APIResponseBuilder.error(
                         message="User is not associated with any organization",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
-                organization = user.organization
 
                 # Check access permissions
                 if not InventoryAccessUtils.can_access_inventory(user, organization):
@@ -509,12 +512,12 @@ class InventoryItemCreateView(APIView):
                 )
         else:
             # Practice manager can only create items in their own organization
-            if not hasattr(user, 'organization') or not user.organization:
+            organization = user.get_organizations().first()
+            if not organization:
                 return APIResponseBuilder.error(
                     message="User is not associated with any organization",
                     status_code=status.HTTP_400_BAD_REQUEST
                 )
-            organization = user.organization
 
         # Check access permissions
         if not InventoryAccessUtils.can_access_inventory(user, organization):
@@ -590,12 +593,13 @@ class InventoryItemDetailView(APIView):
                 pass
             else:
                 # Practice manager can access items in their organization
-                if not hasattr(user, 'organization') or not user.organization:
+                organization = user.get_organizations().first()
+                if not organization:
                     return APIResponseBuilder.error(
                         message="User is not associated with any organization",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
-                if item.organization.uuid != user.organization.uuid:
+                if item.organization.uuid != organization.uuid:
                     return APIResponseBuilder.error(
                         message="Access denied to this inventory item",
                         status_code=status.HTTP_403_FORBIDDEN
@@ -640,12 +644,13 @@ class InventoryItemDetailView(APIView):
                 pass
             else:
                 # Practice manager can modify items in their organization
-                if not hasattr(user, 'organization') or not user.organization:
+                organization = user.get_organizations().first()
+                if not organization:
                     return APIResponseBuilder.error(
                         message="User is not associated with any organization",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
-                if item.organization.uuid != user.organization.uuid:
+                if item.organization.uuid != organization.uuid:
                     return APIResponseBuilder.error(
                         message="Access denied to modify this inventory item",
                         status_code=status.HTTP_403_FORBIDDEN
@@ -707,12 +712,13 @@ class InventoryItemDetailView(APIView):
                 pass
             else:
                 # Practice manager can delete items in their organization
-                if not hasattr(user, 'organization') or not user.organization:
+                organization = user.get_organizations().first()
+                if not organization:
                     return APIResponseBuilder.error(
                         message="User is not associated with any organization",
                         status_code=status.HTTP_400_BAD_REQUEST
                     )
-                if item.organization.uuid != user.organization.uuid:
+                if item.organization.uuid != organization.uuid:
                     return APIResponseBuilder.error(
                         message="Access denied to delete this inventory item",
                         status_code=status.HTTP_403_FORBIDDEN

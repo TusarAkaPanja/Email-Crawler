@@ -848,16 +848,21 @@ class TemplateLibraryCreateSerializer(serializers.ModelSerializer):
         )
         return library_entry
 
+class TemplateInfoSerializer(serializers.ModelSerializer):
+    """Serializer for template information"""
+    class Meta:
+        model = Template
+        fields = ['uuid', 'name']
 
 class TemplateSubmissionSerializer(serializers.ModelSerializer):
     """Serializer for template submissions"""
-    template_name = serializers.CharField(source='template.name', read_only=True)
+    template = TemplateInfoSerializer(read_only=True)
     user_name = serializers.SerializerMethodField()
     
     class Meta:
         model = TemplateSubmission
         fields = [
-            'uuid', 'template_name', 'user_name', 'submission_data',
+            'uuid', 'template', 'user_name', 'submission_data',
             'label', 'description', 'generation_type', 'generation_script',
             'is_completed', 'completed_at', 'is_active', 'is_deleted',
             'created_at', 'updated_at'
