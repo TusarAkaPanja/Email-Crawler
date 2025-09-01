@@ -433,6 +433,7 @@ class InventoryItemListView(APIView):
                 'name': request.query_params.get('name'),
                 'description': request.query_params.get('description'),
                 'category_uuid': request.query_params.get('category_uuid'),
+                'category_name': request.query_params.get('category_name'), # To filter from category name
                 'is_active': request.query_params.get('is_active'),
                 'created_by': request.query_params.get('created_by'),
                 'search': request.query_params.get('search'),
@@ -440,6 +441,9 @@ class InventoryItemListView(APIView):
 
             # Remove None values
             filters = {k: v for k, v in filters.items() if v is not None}
+            
+            if filters.get('category_name'): # Filters from category name directly
+                queryset = queryset.filter(category__name__icontains=filters['category_name'])
 
             # Apply search and filtering
             queryset = InventorySearchUtils.build_item_queryset(queryset, filters)
