@@ -531,8 +531,8 @@ class UserProfileDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
-            'uuid', 'email', 'first_name', 'middle_name', 'last_name', 'role',
-            'organization_details', 'details', 'is_active', 'is_email_verified', 
+            'uuid', 'email', 'first_name', 'middle_name', 'last_name', 'role',  'details',
+            'organization_details', 'is_active', 'is_email_verified', 
             'created_at', 'updated_at', 'is_system_generated_password', 'is_2fa_enabled'
         ]
         read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified']
@@ -965,3 +965,89 @@ class OrganizationListSerializer(serializers.ModelSerializer):
             'uuid': obj.state.uuid,
             'name': obj.state.name,
         }
+    
+# Session serializer
+class SessionSerializer(serializers.Serializer):
+    """Serializer for the /auth/session endpoint"""
+    
+    # User info
+    uuid = serializers.UUIDField(source='user.uuid')
+    email = serializers.EmailField(source='user.email')
+    first_name = serializers.CharField(source='user.first_name')
+    last_name = serializers.CharField(source='user.last_name')
+    is_active = serializers.BooleanField(source='user.is_active')
+    is_email_verified = serializers.BooleanField(source='user.is_email_verified')
+    created_at = serializers.DateTimeField(source='user.created_at')
+    updated_at = serializers.DateTimeField(source='user.updated_at')
+    
+    # Role info
+    role = serializers.SerializerMethodField()
+    
+    # Organization memberships
+    organization_memberships = serializers.SerializerMethodField()
+    
+    # Permissions (empty for now)
+    permissions = serializers.SerializerMethodField()
+    
+    # Session info
+    session_info = serializers.SerializerMethodField()
+    
+    def get_role(self, obj):
+        """Get role information"""
+        user = obj['user']
+        if user.role:
+            return {
+                'name': user.role.name,
+                'display_name': user.role.display_name,
+                'description': user.role.description
+            }
+        return None
+    
+    def get_organization_memberships(self, obj):
+        """Get organization memberships with all required fields"""
+        user = obj['user']
+        memberships = user.organization_memberships.filter(is_active=True).select_related(
+            'organization', 'invited_by'
+        )
+        
+        membership_data = []
+        for membership in memberships:
+            membership_data.append({
+                'id': membership.id,
+                'uuid': str(membership.uuid),
+                'user': str(membership.user.uuid),
+                'organization': str(membership.organization.uuid),
+                'status': membership.status,
+                'is_primary': membership.is_primary,
+                'is_active': membership.is_active,
+                'employee_id': membership.employee_id,
+                'department': membership.department,
+                'job_title': membership.job_title,
+                'start_date': membership.start_date,
+                'end_date': membership.end_date,
+                'invited_at': membership.invited_at,
+                'joined_at': membership.joined_at,
+                'user_name': f"{membership.user.first_name} {membership.user.last_name}".strip(),
+                'user_email': membership.user.email,
+                'user_role': membership.user.role.name,
+                'organization_name': membership.organization.name,
+                'invited_by_name': f"{membership.invited_by.first_name} {membership.invited_by.last_name}".strip() if membership.invited_by else None
+            })
+        
+        return membership_data
+    
+    def get_permissions(self, obj):
+        """Get permissions (empty for now as requested)"""
+        return []
+    
+    def get_session_info(self, obj):
+        """Get session information"""
+        session = obj.get('session')
+        if session:
+            return {
+                'session_started_at': session.login_at,
+                'session_expires_at': session.expires_at,
+                'access_token': obj.get('access_token'),
+                'refresh_token': obj.get('refresh_token')
+            }
+        return None

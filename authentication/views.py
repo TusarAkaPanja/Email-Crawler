@@ -24,7 +24,7 @@ from .utils import (
 import logging
 
 logger = logging.getLogger(__name__)
-from accounts.serializers import UserSerializer, OrganizationListSerializer
+from accounts.serializers import SessionSerializer, UserSerializer, OrganizationListSerializer
 from authentication.serializers import ResendVerificationSerializer, VerifyOTPSerializer, ResendOTPSerializer
 
 User = get_user_model()
@@ -1305,4 +1305,68 @@ class Disable2FAView(APIView):
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
+# Session View
+class SessionView(APIView):
+    """
+    Get current user's session information including profile and session details
+    """
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get(self, request):
+        """Get current user's session information"""
+        try:
+            user = request.user
+            
+            # Get current session from the token (middleware already validated it)
+            current_session = None
+            access_token = None
+            
+            # Extract session info from the authorization header
+            auth_header = request.META.get('HTTP_AUTHORIZATION')
+            if auth_header and auth_header.startswith('Bearer '):
+                access_token = auth_header.split(' ')[1]
+                refresh_token = str(RefreshToken.for_user(user))
 
+                # Get session from token
+                try:
+                    import jwt
+                    from django.conf import settings
+                    
+                    decoded_token = jwt.decode(
+                        access_token, 
+                        settings.SECRET_KEY, 
+                        algorithms=['HS256']
+                    )
+                    
+                    session_key = decoded_token.get('session_key')
+                    if session_key:
+                        current_session = UserSession.objects.filter(
+                            user=user,
+                            session_key=session_key,
+                            is_active=True
+                        ).first()
+                        
+                except Exception:
+                    # If token decoding fails, continue without session info
+                    pass
+            
+            session_data = {
+                'user': user,
+                'session': current_session,
+                'access_token': access_token,
+                'refresh_token': refresh_token
+            }
+            
+            serializer = SessionSerializer(session_data)
+            
+            return APIResponseBuilder.success(
+                message="Session information retrieved successfully",
+                data=serializer.data
+            )
+            
+        except Exception as e:
+            return APIResponseBuilder.error(
+                errors=str(e),
+                message="An error occurred while retrieving session information",
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )

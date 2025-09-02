@@ -35,7 +35,8 @@ urlpatterns = [
     # Session Management
     path('sessions/', views.UserSessionsView.as_view(), name='user_sessions'),
     path('end-session/<uuid:uuid>/', views.EndSessionView.as_view(), name='end_session'),
-    
+    path('me/', views.SessionView.as_view(), name='session'),  # NEW: Current session endpoint
+
     # User Info
     path('user-info/', views.UserInfoView.as_view(), name='user_info'), # get user info and organization info
 ] 

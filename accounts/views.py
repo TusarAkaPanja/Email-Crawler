@@ -292,7 +292,7 @@ class UserProfileView(APIView):
     def get(self, request):
         """Get user profile with detailed information"""
         try:
-            serializer = self.serializer_class(request.user)
+            serializer = self.serializer_class(request.user, context={'request': request})
             return APIResponseBuilder.success(
                 message="User profile fetched successfully",
                 data=serializer.data
@@ -323,9 +323,8 @@ class UserProfileView(APIView):
             
             if serializer.is_valid():
                 updated_user = serializer.save()
-                
                 # Return updated profile using detail serializer
-                response_serializer = UserProfileDetailSerializer(updated_user)
+                response_serializer = UserProfileDetailSerializer(updated_user, context={'request': request})
                 return APIResponseBuilder.success(
                     message="Profile updated successfully",
                     data=response_serializer.data
@@ -357,9 +356,8 @@ class UserProfileView(APIView):
             
             if serializer.is_valid():
                 updated_user = serializer.save()
-                
                 # Return updated profile using detail serializer
-                response_serializer = UserProfileDetailSerializer(updated_user)
+                response_serializer = UserProfileDetailSerializer(updated_user, context={'request': request})
                 return APIResponseBuilder.success(
                     message="Profile updated successfully",
                     data=response_serializer.data
@@ -1144,4 +1142,3 @@ class RemoveOrganizationMemberView(APIView):
                 message=str(e),
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-
