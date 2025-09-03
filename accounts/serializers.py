@@ -408,21 +408,24 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
         return None
 
     def update(self, instance, validated_data):
-        """Update user and user details"""
         details_data = validated_data.pop('details', None)
-        
+    
         # Update user fields
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
-        
-        # Update or create user details
+    
+        # Update or create user details using the serializer
         if details_data:
             user_details, created = UserDetails.objects.get_or_create(user=instance)
-            for attr, value in details_data.items():
-                setattr(user_details, attr, value)
-            user_details.save()
-        
+            details_serializer = UserDetailsSerializer(
+                instance=user_details,
+                data=details_data,
+                partial=True  # allow partial updates
+            )
+            details_serializer.is_valid(raise_exception=True)
+            details_serializer.save()
+    
         return instance
 
 
