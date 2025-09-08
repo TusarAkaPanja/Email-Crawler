@@ -28,11 +28,14 @@ COPY requirements.txt .
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Install Daphne and uvicorn for ASGI support
+RUN pip install daphne uvicorn[standard]
+
 # Copy application code
 COPY . .
 
 # Create necessary directories
-RUN mkdir -p /app/staticfiles /app/media /app/logs /app/data
+RUN mkdir -p /app/staticfiles /app/media /app/logs /app/data /app/temp/audio
 
 # Copy SSL certificates and configuration files
 # Note: The data directory should contain your SSL certificates
