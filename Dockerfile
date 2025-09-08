@@ -17,6 +17,8 @@ RUN apt-get update && apt-get install -y \
     libxml2-dev \
     libxmlsec1-dev \
     libxmlsec1-openssl \
+    supervisor \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Create app directory
@@ -35,7 +37,7 @@ RUN pip install daphne uvicorn[standard]
 COPY . .
 
 # Create necessary directories
-RUN mkdir -p /app/staticfiles /app/media /app/logs /app/data /app/temp/audio
+RUN mkdir -p /app/staticfiles /app/media /app/logs /app/data /app/temp/audio /var/log/supervisor
 
 # Copy SSL certificates and configuration files
 # Note: The data directory should contain your SSL certificates
@@ -46,6 +48,9 @@ RUN if [ -f /app/data/client-key.key ]; then chmod 600 /app/data/client-key.key;
     if [ -f /app/data/client-certificate.crt ]; then chmod 644 /app/data/client-certificate.crt; fi && \
     if [ -f /app/data/ca-certificate.crt ]; then chmod 644 /app/data/ca-certificate.crt; fi
 
+# Copy supervisord configuration
+COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+
 # Copy and set permissions for entrypoint
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
@@ -54,11 +59,11 @@ RUN chmod 600 /app/data/clinident_admin.crt
 RUN chmod 600 /app/data/clinident_admin.key
 
 
-# Expose port
-EXPOSE 8000
+# Expose ports
+EXPOSE 8000 4545
 
 # Set entrypoint
 ENTRYPOINT ["/app/entrypoint.sh"]
 
-# Default command
-CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+# Default command - use supervisord to manage all services
+CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]
