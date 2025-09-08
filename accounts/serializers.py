@@ -296,35 +296,10 @@ class ChangePasswordSerializer(serializers.Serializer):
 
 class UserDetailsSerializer(serializers.ModelSerializer):
     """Serializer for user details/extended profile information"""
-    # country_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
-    # state_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
-    # timezone_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
+    country_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
+    state_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
+    timezone_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
     
-    country_uuid = serializers.SlugRelatedField(
-    slug_field='uuid',
-    queryset=Country.objects.all(),
-    required=False,
-    allow_null=True,
-    write_only=True,
-        source='country'
-    )
-    state_uuid = serializers.SlugRelatedField(
-        slug_field='uuid',
-        queryset=State.objects.all(),
-        required=False,
-        allow_null=True,
-        write_only=True,
-        source='state'
-    )
-    timezone_uuid = serializers.SlugRelatedField(
-        slug_field='uuid',
-        queryset=Timezone.objects.all(),
-        required=False,
-        allow_null=True,
-        write_only=True,
-        source='timezone'
-    )
-
     class Meta:
         model = UserDetails
         fields = [
@@ -336,72 +311,44 @@ class UserDetailsSerializer(serializers.ModelSerializer):
             'country_uuid', 'state_uuid', 'timezone_uuid'
         ]
         read_only_fields = ['is_phone_verified']
-    # Commented because the validation is handling by SlugrelatedField.
     
-    # def validate_country_uuid(self, value):
-    #     """Validate country UUID"""
-    #     if value:
-    #         try:
-    #             return Country.objects.get(uuid=value)
-    #         except Country.DoesNotExist:
-    #             raise serializers.ValidationError("Country not found.")
-    #     return None
-    
-    # def validate_state_uuid(self, value):
-    #     """Validate state UUID"""
-    #     if value:
-    #         try:
-    #             return State.objects.get(uuid=value)
-    #         except State.DoesNotExist:
-    #             raise serializers.ValidationError("State not found.")
-    #     return None
-    
-    # def validate_timezone_uuid(self, value):
-    #     """Validate timezone UUID"""
-    #     if value:
-    #         try:
-    #             from others.models import Timezone
-    #             return Timezone.objects.get(uuid=value)
-    #         except Timezone.DoesNotExist:
-    #             raise serializers.ValidationError("Timezone not found.")
-    #     return None
-    
+
+    def _get_object_or_error(self, model, uuid, field_name):
+        """Helper to fetch FK object or raise ValidationError"""
+        if not uuid:
+            return None
+        try:
+            return model.objects.get(uuid=uuid)
+        except model.DoesNotExist:
+            raise serializers.ValidationError({field_name: f"{model.__name__} not found."})
+
+    def validate(self, data):
+        """Resolve UUIDs into actual model instances (1 query per FK)"""
+        if "country_uuid" in data:
+            data["country"] = self._get_object_or_error(Country, data.get("country_uuid"), "country_uuid")
+        if "state_uuid" in data:
+            data["state"] = self._get_object_or_error(State, data.get("state_uuid"), "state_uuid")
+        if "timezone_uuid" in data:
+            from others.models import Timezone
+            data["timezone"] = self._get_object_or_error(Timezone, data.get("timezone_uuid"), "timezone_uuid")
+        return data
+
     def create(self, validated_data):
-        """Create user details with foreign key assignments"""
-        country = validated_data.pop('country_uuid', None)
-        state = validated_data.pop('state_uuid', None)
-        timezone = validated_data.pop('timezone_uuid', None)
-        
-        user_details = UserDetails.objects.create(**validated_data)
-        
-        if country:
-            user_details.country = country
-        if state:
-            user_details.state = state
-        if timezone:
-            user_details.timezone = timezone
-        
-        user_details.save()
-        return user_details
-    
+        """Create user details with resolved FK objects"""
+        validated_data.pop("country_uuid", None)
+        validated_data.pop("state_uuid", None)
+        validated_data.pop("timezone_uuid", None)
+        return UserDetails.objects.create(**validated_data)
+
     def update(self, instance, validated_data):
-        """Update user details with foreign key assignments"""
-        country = validated_data.pop('country_uuid', None)
-        state = validated_data.pop('state_uuid', None)
-        timezone = validated_data.pop('timezone_uuid', None)
-        
-        # Update regular fields
+        """Update user details with resolved FK objects"""
+        validated_data.pop("country_uuid", None)
+        validated_data.pop("state_uuid", None)
+        validated_data.pop("timezone_uuid", None)
+
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
-        
-        # Update foreign key fields
-        if country is not None:
-            instance.country = country
-        if state is not None:
-            instance.state = state
-        if timezone is not None:
-            instance.timezone = timezone
-        
+
         instance.save()
         return instance
 
