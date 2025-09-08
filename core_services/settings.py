@@ -30,6 +30,7 @@ THIRD_PARTY_APPS = [
     'rest_framework_simplejwt',
     'rest_framework_simplejwt.token_blacklist',  # Required for token blacklisting
     'corsheaders',
+    'channels',  # Django Channels for WebSocket support
 ]
 
 LOCAL_APPS = [
@@ -38,6 +39,7 @@ LOCAL_APPS = [
     'others',
     'template_engine',
     'inventory_management',
+    'websocket',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -260,6 +262,22 @@ if DEBUG:
 #         }
 #     }
 # }
+
+# Django Channels Configuration
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels_redis.core.RedisChannelLayer',
+        'CONFIG': {
+            'hosts': [os.getenv('REDIS_URL', 'redis://localhost:6379/0')],
+            'capacity': 1500,  # Number of messages that can be pending in a channel
+            'expiry': 60,      # Channel expiry time in seconds
+            'group_expiry': 86400,  # Group expiry time in seconds (24 hours)
+        },
+    },
+}
+
+# ASGI Application Configuration
+ASGI_APPLICATION = 'core_services.asgi.application'
 
 # Frontend URL
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000')
