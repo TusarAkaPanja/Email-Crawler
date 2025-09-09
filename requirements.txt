@@ -21,6 +21,10 @@ torch>=2.3.0
 torchaudio>=2.3.0
 numpy>=1.24.3
 
+# OpenAI integration for AI analysis
+openai==1.107.0
+httpx==0.28.1
+
 # Additional dependencies for comprehensive authentication system
 user-agents==2.2.0           # For parsing user agent strings and device detection
 requests==2.31.0             # For making HTTP requests to geolocation APIs

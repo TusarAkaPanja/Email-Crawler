@@ -19,7 +19,7 @@ websocket_urlpatterns = [
     re_path(r'ws/audio/$', AudioConsumer.as_asgi()),
 
     # Organization-specific audio consumer
-    re_path(r'ws/audio/(?P<connection_key>[^/]+)/(?P<template_uuid>[^/]+)/$', AudioConsumer.as_asgi()),
+    re_path(r'ws/audio/(?P<template_uuid>[^/]+)/$', AudioConsumer.as_asgi()),
 
     # User-specific echo consumer
     re_path(r'ws/user/(?P<user_id>\d+)/echo/$', EchoConsumer.as_asgi()),

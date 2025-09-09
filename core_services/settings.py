@@ -282,6 +282,9 @@ ASGI_APPLICATION = 'core_services.asgi.application'
 # Frontend URL
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000')
 
+# OpenAI Configuration
+OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
+
 # Role-based Authentication Settings
 ROLE_EXEMPT_URLS = [
     'api/auth/login/',
