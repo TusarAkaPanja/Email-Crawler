@@ -23,6 +23,8 @@ from accounts.models import User
 from websocket.whisper_service import WhisperTranscriptionService, AudioChunk
 from websocket.whisper_config import get_config, validate_config, get_transmission_config
 from websocket.model_manager import get_whisper_model, is_whisper_ready, model_manager
+from websocket.openai_services import analyze_dental_transcription
+from template_engine.models import Template
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +142,7 @@ class AudioConsumer(AsyncWebsocketConsumer):
             logger.info(f"WebSocket connection attempt from {self.scope['client']}")
 
             # Extract organization UUID from URL if present
-            self.connection_key = self.scope['url_route']['kwargs'].get('connection_key') or None
+            # self.connection_key = self.scope['url_route']['kwargs'].get('connection_key') or None
             self.template_uuid = self.scope['url_route']['kwargs'].get('template_uuid') or None
 
             self.user = self.scope.get('user', None)
@@ -445,7 +447,8 @@ class AudioConsumer(AsyncWebsocketConsumer):
     async def _send_transcription_result(self, session_id: str, result):
         """Send transcription result to client."""
         try:
-            await self.send(text_data=json.dumps({
+            # Prepare basic transcription result
+            transcription_data = {
                 'type': 'transcription_result',
                 'session_id': session_id,
                 'text': result.text,
@@ -456,12 +459,99 @@ class AudioConsumer(AsyncWebsocketConsumer):
                 'chunk_id': result.chunk_id,
                 'sequence_number': result.sequence_number,
                 'timestamp': result.timestamp.isoformat()
-            }))
+            }
             
+            # If this is a final transcription and we have a template_uuid, analyze with AI
+            if self.template_uuid and result.text.strip():
+                try:
+                    # Fetch template data
+                    template_data = await self._get_template_data(self.template_uuid)
+                    if template_data:
+                        # Analyze transcription with AI
+                        ai_analysis = await analyze_dental_transcription(result.text, template_data)
+                        transcription_data['guessed_answers'] = ai_analysis
+                        logger.info(f"AI analysis completed for session {session_id}")
+                    else:
+                        logger.warning(f"Template {self.template_uuid} not found for AI analysis")
+                except Exception as e:
+                    logger.error(f"Error in AI analysis: {str(e)}")
+                    transcription_data['ai_error'] = str(e)
+            
+            await self.send(text_data=json.dumps(transcription_data))
             logger.info(f"Sent transcription result for session {session_id}: {result.text[:50]}...")
             
         except Exception as e:
             logger.error(f"Error sending transcription result: {str(e)}")
+
+    @database_sync_to_async
+    def _get_template_data(self, template_uuid: str) -> Optional[Dict[str, Any]]:
+        """
+        Fetch template data for AI analysis.
+        
+        Args:
+            template_uuid: UUID of the template to fetch
+            
+        Returns:
+            Template data dictionary or None if not found
+        """
+        try:
+            template = Template.objects.filter(
+                uuid=template_uuid,
+                is_active=True,
+                is_deleted=False
+            ).prefetch_related(
+                'sections__lines__action_items'
+            ).first()
+            
+            if not template:
+                return None
+            
+            # Build template data structure
+            template_data = {
+                'uuid': str(template.uuid),
+                'name': template.name,
+                'description': template.description,
+                'sections': []
+            }
+            
+            for section in template.sections.filter(is_active=True).order_by('order'):
+                section_data = {
+                    'uuid': str(section.uuid),
+                    'name': section.name,
+                    'description': section.description,
+                    'lines': []
+                }
+                
+                for line in section.lines.filter(is_active=True).order_by('order'):
+                    line_data = {
+                        'uuid': str(line.uuid),
+                        'label': line.label,
+                        'action_items': []
+                    }
+                    
+                    for action_item in line.action_items.filter(is_active=True).order_by('order'):
+                        action_item_data = {
+                            'uuid': str(action_item.uuid),
+                            'label': action_item.label,
+                            'action_type': action_item.action_type,
+                            'action_options': action_item.action_options or [],
+                            'action_component': action_item.action_component,
+                            'action_placeholder_text': action_item.action_placeholder_text,
+                            'action_help_text': action_item.action_help_text,
+                            'action_default_value': action_item.action_default_value,
+                            'is_required': action_item.is_required
+                        }
+                        line_data['action_items'].append(action_item_data)
+                    
+                    section_data['lines'].append(line_data)
+                
+                template_data['sections'].append(section_data)
+            
+            return template_data
+            
+        except Exception as e:
+            logger.error(f"Error fetching template data: {str(e)}")
+            return None
 
     def get_timestamp(self) -> str:
         """Get current timestamp in ISO format."""
