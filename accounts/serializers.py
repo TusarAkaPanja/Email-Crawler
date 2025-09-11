@@ -312,70 +312,43 @@ class UserDetailsSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['is_phone_verified']
     
-    def validate_country_uuid(self, value):
-        """Validate country UUID"""
-        if value:
-            try:
-                return Country.objects.get(uuid=value)
-            except Country.DoesNotExist:
-                raise serializers.ValidationError("Country not found.")
-        return None
-    
-    def validate_state_uuid(self, value):
-        """Validate state UUID"""
-        if value:
-            try:
-                return State.objects.get(uuid=value)
-            except State.DoesNotExist:
-                raise serializers.ValidationError("State not found.")
-        return None
-    
-    def validate_timezone_uuid(self, value):
-        """Validate timezone UUID"""
-        if value:
-            try:
-                from others.models import Timezone
-                return Timezone.objects.get(uuid=value)
-            except Timezone.DoesNotExist:
-                raise serializers.ValidationError("Timezone not found.")
-        return None
-    
+
+    def _get_object_or_error(self, model, uuid, field_name):
+        """Helper to fetch FK object or raise ValidationError"""
+        if not uuid:
+            return None
+        try:
+            return model.objects.get(uuid=uuid)
+        except model.DoesNotExist:
+            raise serializers.ValidationError({field_name: f"{model.__name__} not found."})
+
+    def validate(self, data):
+        """Resolve UUIDs into actual model instances (1 query per FK)"""
+        if "country_uuid" in data:
+            data["country"] = self._get_object_or_error(Country, data.get("country_uuid"), "country_uuid")
+        if "state_uuid" in data:
+            data["state"] = self._get_object_or_error(State, data.get("state_uuid"), "state_uuid")
+        if "timezone_uuid" in data:
+            from others.models import Timezone
+            data["timezone"] = self._get_object_or_error(Timezone, data.get("timezone_uuid"), "timezone_uuid")
+        return data
+
     def create(self, validated_data):
-        """Create user details with foreign key assignments"""
-        country = validated_data.pop('country_uuid', None)
-        state = validated_data.pop('state_uuid', None)
-        timezone = validated_data.pop('timezone_uuid', None)
-        
-        user_details = UserDetails.objects.create(**validated_data)
-        
-        if country:
-            user_details.country = country
-        if state:
-            user_details.state = state
-        if timezone:
-            user_details.timezone = timezone
-        
-        user_details.save()
-        return user_details
-    
+        """Create user details with resolved FK objects"""
+        validated_data.pop("country_uuid", None)
+        validated_data.pop("state_uuid", None)
+        validated_data.pop("timezone_uuid", None)
+        return UserDetails.objects.create(**validated_data)
+
     def update(self, instance, validated_data):
-        """Update user details with foreign key assignments"""
-        country = validated_data.pop('country_uuid', None)
-        state = validated_data.pop('state_uuid', None)
-        timezone = validated_data.pop('timezone_uuid', None)
-        
-        # Update regular fields
+        """Update user details with resolved FK objects"""
+        validated_data.pop("country_uuid", None)
+        validated_data.pop("state_uuid", None)
+        validated_data.pop("timezone_uuid", None)
+
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
-        
-        # Update foreign key fields
-        if country is not None:
-            instance.country = country
-        if state is not None:
-            instance.state = state
-        if timezone is not None:
-            instance.timezone = timezone
-        
+
         instance.save()
         return instance
 
@@ -408,21 +381,24 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
         return None
 
     def update(self, instance, validated_data):
-        """Update user and user details"""
         details_data = validated_data.pop('details', None)
-        
+    
         # Update user fields
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
-        
-        # Update or create user details
+    
+        # Update or create user details using the serializer
         if details_data:
             user_details, created = UserDetails.objects.get_or_create(user=instance)
-            for attr, value in details_data.items():
-                setattr(user_details, attr, value)
-            user_details.save()
-        
+            details_serializer = UserDetailsSerializer(
+                instance=user_details,
+                data=details_data,
+                partial=True  # allow partial updates
+            )
+            details_serializer.is_valid(raise_exception=True)
+            details_serializer.save()
+    
         return instance
 
 
@@ -660,27 +636,27 @@ class OrganizationSerializer(serializers.ModelSerializer):
         request = self.context.get('request')
         if request and request.user:
             user = request.user
-           
-            # Only superadmins can create multiple organizations
-            if user.role.name != 'superadmin':
-                # Check if user has already created an organization
-                existing_organization = Organization.objects.filter(created_by=user, is_active=True).first()
-                
-                # Also check if user is already a primary member of any organization
-                existing_membership = OrganizationMember.objects.filter(
-                    user=user, 
-                    is_active=True, 
-                    is_primary=True
-                ).first()
-                
-                if existing_organization or existing_membership:
-                    raise serializers.ValidationError("You already have an organization. You cannot create a new organization.")
-            
-            # Practice managers cannot select primary user (they become primary automatically)
-            if user.role.name == 'practice_manager':
-                if 'primary_user_uuid' in attrs:
-                    raise serializers.ValidationError("Practice managers cannot select primary user. They automatically become the primary member.")
-        
+    
+            # Only check on creation
+            if not self.instance:  # <-- instance is None for create, exists for update
+                # Only superadmins can create multiple organizations
+                if user.role.name != 'superadmin':
+                    existing_organization = Organization.objects.filter(created_by=user, is_active=True).first()
+                    existing_membership = OrganizationMember.objects.filter(
+                        user=user,
+                        is_active=True,
+                        is_primary=True
+                    ).first()
+    
+                    if existing_organization or existing_membership:
+                        raise serializers.ValidationError("You already have an organization. You cannot create a new organization.")
+    
+            # Practice managers cannot select primary user
+            if user.role.name == 'practice_manager' and 'primary_user_uuid' in attrs:
+                raise serializers.ValidationError(
+                    "Practice managers cannot select primary user. They automatically become the primary member."
+                )
+    
         return attrs
 
     def validate_organization_type(self, value):

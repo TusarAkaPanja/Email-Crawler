@@ -393,7 +393,20 @@ class CustomTokenRefreshView(TokenRefreshView):
                 new_access_token['device_id'] = session.device.device_id
                 new_access_token['session_key'] = session.session_key
                 new_access_token['jti'] = access_jti
-                
+                new_access_token["user_uuid"] = str(user.uuid)
+                new_access_token["role"] = (
+                    user.role.name if hasattr(user, "role") else None
+                )
+
+                # Optional: include organization UUID if needed
+                organization_membership = user.organization_memberships.filter(
+                    is_active=True
+                ).first()
+                new_access_token["organization_uuid"] = (
+                    str(organization_membership.organization.uuid)
+                    if organization_membership
+                    else None
+                )                
                 # Update session tracking
                 session.refresh_token_used()
                 
