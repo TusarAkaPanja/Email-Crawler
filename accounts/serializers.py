@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from django.contrib.auth.password_validation import validate_password
-from .models import User, UserRoles, Organization, OrganizationMember
+from .models import User, UserRoles, Organization, OrganizationMember, UserDetails
 from django.utils import timezone
 from utils.crypto_utils import PasswordCrypto
 from django.core.exceptions import ValidationError
@@ -53,7 +53,7 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['uuid', 'email', 'first_name', 'last_name', 'role', 'organization_details',
-                 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password']
+                 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password', 'is_2fa_enabled']
         read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified', 'role', 'organization_details']
 
 """Create a new user with any organization or with organization , if practice_manager create user it must be in their organization. Also generate a random password and send it to the user's email"""
@@ -259,7 +259,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['uuid', 'email', 'first_name', 'last_name', 'role', 
-                 'organization_details', 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password']
+                 'organization_details', 'is_active', 'is_email_verified', 'created_at', 'updated_at', 'is_system_generated_password', 'is_2fa_enabled']
         read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified']
 
 
@@ -292,6 +292,226 @@ class ChangePasswordSerializer(serializers.Serializer):
                 raise serializers.ValidationError("Invalid password format or weak password.")
         
         return attrs
+
+
+class UserDetailsSerializer(serializers.ModelSerializer):
+    """Serializer for user details/extended profile information"""
+    country_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
+    state_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
+    timezone_uuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
+    
+    class Meta:
+        model = UserDetails
+        fields = [
+            'phone_country_code', 'phone_number', 'is_phone_verified',
+            'alternate_email', 'address_line_1', 'address_line_2', 'city',
+            'postal_code', 'license_number', 'specialization',
+            'years_of_experience', 'profile_picture', 'date_of_birth', 'gender',
+            'language', 'notification_preferences',
+            'country_uuid', 'state_uuid', 'timezone_uuid'
+        ]
+        read_only_fields = ['is_phone_verified']
+    
+
+    def _get_object_or_error(self, model, uuid, field_name):
+        """Helper to fetch FK object or raise ValidationError"""
+        if not uuid:
+            return None
+        try:
+            return model.objects.get(uuid=uuid)
+        except model.DoesNotExist:
+            raise serializers.ValidationError({field_name: f"{model.__name__} not found."})
+
+    def validate(self, data):
+        """Resolve UUIDs into actual model instances (1 query per FK)"""
+        if "country_uuid" in data:
+            data["country"] = self._get_object_or_error(Country, data.get("country_uuid"), "country_uuid")
+        if "state_uuid" in data:
+            data["state"] = self._get_object_or_error(State, data.get("state_uuid"), "state_uuid")
+        if "timezone_uuid" in data:
+            from others.models import Timezone
+            data["timezone"] = self._get_object_or_error(Timezone, data.get("timezone_uuid"), "timezone_uuid")
+        return data
+
+    def create(self, validated_data):
+        """Create user details with resolved FK objects"""
+        validated_data.pop("country_uuid", None)
+        validated_data.pop("state_uuid", None)
+        validated_data.pop("timezone_uuid", None)
+        return UserDetails.objects.create(**validated_data)
+
+    def update(self, instance, validated_data):
+        """Update user details with resolved FK objects"""
+        validated_data.pop("country_uuid", None)
+        validated_data.pop("state_uuid", None)
+        validated_data.pop("timezone_uuid", None)
+
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+
+        instance.save()
+        return instance
+
+
+class UserProfileUpdateSerializer(serializers.ModelSerializer):
+    """Serializer for updating user profile information"""
+    details = UserDetailsSerializer(required=False)
+    
+    class Meta:
+        model = User
+        fields = [
+            'first_name', 'middle_name', 'last_name', 'details'
+        ]
+    
+    def validate_details(self, value):
+        """Validate details data"""
+        if value:
+            # email is not updatable through details
+            if value.get('email'):
+                raise serializers.ValidationError("Email is not updatable through details.")
+            
+            # phone number validation
+            if value.get('phone_number'):
+                if not value.get('phone_country_code'):
+                    raise serializers.ValidationError("Phone country code is required when phone number is provided.")
+                # Reset phone verification when phone number is updated
+                value['is_phone_verified'] = False
+                
+            return value
+        return None
+
+    def update(self, instance, validated_data):
+        details_data = validated_data.pop('details', None)
+    
+        # Update user fields
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+    
+        # Update or create user details using the serializer
+        if details_data:
+            user_details, created = UserDetails.objects.get_or_create(user=instance)
+            details_serializer = UserDetailsSerializer(
+                instance=user_details,
+                data=details_data,
+                partial=True  # allow partial updates
+            )
+            details_serializer.is_valid(raise_exception=True)
+            details_serializer.save()
+    
+        return instance
+
+
+class UserProfileDetailSerializer(serializers.ModelSerializer):
+    """Enhanced serializer for user profile information with detailed user details"""
+    role = serializers.SerializerMethodField()
+    organization_details = serializers.SerializerMethodField()
+    details = serializers.SerializerMethodField()
+    
+    def get_role(self, obj):
+        return {
+            'name': obj.role.name,
+            'display_name': obj.role.display_name,
+            'description': obj.role.description
+        }
+    
+    def get_details(self, obj):
+        """Get user details if available"""
+        try:
+            details = obj.details
+            return {
+                'phone_country_code': details.phone_country_code,
+                'phone_number': details.phone_number,
+                'is_phone_verified': details.is_phone_verified,
+                'alternate_email': details.alternate_email,
+                'address_line_1': details.address_line_1,
+                'address_line_2': details.address_line_2,
+                'city': details.city,
+                'state': {
+                    'uuid': str(details.state.uuid),
+                    'name': details.state.name,
+                } if details.state else None,
+                'postal_code': details.postal_code,
+                'country': {
+                    'uuid': str(details.country.uuid),
+                    'name': details.country.name,
+                } if details.country else None,
+                'license_number': details.license_number,
+                'specialization': details.specialization,
+                'years_of_experience': details.years_of_experience,
+                'profile_picture': details.profile_picture.url if details.profile_picture else None,
+                'date_of_birth': details.date_of_birth,
+                'gender': details.gender,
+                'timezone': {
+                    'uuid': str(details.timezone.uuid),
+                    'name': details.timezone.name,
+                    'utc_offset': details.timezone.utc_offset
+                } if details.timezone else None,
+                'language': details.language,
+                'notification_preferences': details.notification_preferences,
+            }
+        except UserDetails.DoesNotExist:
+            return None
+
+    def get_organization_details(self, obj):
+        """Get organization details for the user if not superadmin"""
+        # Superadmin users don't belong to specific organizations
+        if obj.role.name == 'superadmin':
+            return None
+            
+        organization_membership = obj.organization_memberships.filter(is_active=True).first()
+        if organization_membership:
+            return {
+                'uuid': str(organization_membership.organization.uuid),
+                'name': organization_membership.organization.name,
+                'type': organization_membership.organization.organization_type,
+                'email': organization_membership.organization.email,
+                'phone': organization_membership.organization.phone,
+                'website': organization_membership.organization.website,
+                'address_line_1': organization_membership.organization.address_line_1,
+                'address_line_2': organization_membership.organization.address_line_2,
+                'city': organization_membership.organization.city,
+                'state': {
+                    'uuid': organization_membership.organization.state.uuid,
+                    'name': organization_membership.organization.state.name,
+                } if organization_membership.organization.state else None,
+                'postal_code': organization_membership.organization.postal_code,
+                'country': {
+                    'uuid': organization_membership.organization.country.uuid,
+                    'name': organization_membership.organization.country.name,
+                } if organization_membership.organization.country else None,
+                'license_number': organization_membership.organization.license_number,
+                'tax_id': organization_membership.organization.tax_id,
+                'timezone': {
+                    'uuid': organization_membership.organization.timezone.uuid,
+                    'name': organization_membership.organization.timezone.name,
+                    'utc_offset': organization_membership.organization.timezone.utc_offset
+                } if organization_membership.organization.timezone else None,
+                'currency': {
+                    'uuid': organization_membership.organization.currency.uuid,
+                    'name': organization_membership.organization.currency.name,
+                } if organization_membership.organization.currency else None,
+                'language': organization_membership.organization.language,
+                'is_active': organization_membership.organization.is_active,
+                'is_verified': organization_membership.organization.is_verified,
+                'status': organization_membership.status,
+                'is_primary': organization_membership.is_primary,
+                'employee_id': organization_membership.employee_id,
+                'department': organization_membership.department,
+                'job_title': organization_membership.job_title,
+                'start_date': organization_membership.start_date,
+                'joined_at': organization_membership.joined_at,
+            }
+        return None
+
+    class Meta:
+        model = User
+        fields = [
+            'uuid', 'email', 'first_name', 'middle_name', 'last_name', 'role',  'details',
+            'organization_details', 'is_active', 'is_email_verified', 
+            'created_at', 'updated_at', 'is_system_generated_password', 'is_2fa_enabled'
+        ]
+        read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_email_verified']
 # name = models.CharField(max_length=255)
 #     slug = models.SlugField(max_length=255, unique=True, blank=True)
 #     organization_type = models.CharField(max_length=50, choices=ORGANIZATION_TYPES)
@@ -366,6 +586,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
     """
     Serializer for Organization model
     """
+    uuid = serializers.UUIDField(required=False, allow_null=True)
     name = serializers.CharField(required=True)
     organization_type = serializers.CharField(required=True)
     email = serializers.EmailField(required=False, allow_blank=True)
@@ -396,6 +617,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Organization
         fields = [
+            'uuid',
             'name', 'organization_type', 
             'email', 'phone', 'website',
             'address_line_1', 'address_line_2', 'city', 'state_uuid', 
@@ -406,8 +628,36 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'primary_user_uuid',
             'state_object', 'country_object', 'timezone_object', 'currency_object'
         ]
-        read_only_fields = ['created_at', 'updated_at', 'is_active', 'is_verified',
+        read_only_fields = ['uuid', 'created_at', 'updated_at', 'is_active', 'is_verified',
                             'state_object', 'country_object', 'timezone_object', 'currency_object']
+        
+    # if user is not superadmin and already have an organization, then they cannot create a new organization
+    def validate(self, attrs):
+        request = self.context.get('request')
+        if request and request.user:
+            user = request.user
+    
+            # Only check on creation
+            if not self.instance:  # <-- instance is None for create, exists for update
+                # Only superadmins can create multiple organizations
+                if user.role.name != 'superadmin':
+                    existing_organization = Organization.objects.filter(created_by=user, is_active=True).first()
+                    existing_membership = OrganizationMember.objects.filter(
+                        user=user,
+                        is_active=True,
+                        is_primary=True
+                    ).first()
+    
+                    if existing_organization or existing_membership:
+                        raise serializers.ValidationError("You already have an organization. You cannot create a new organization.")
+    
+            # Practice managers cannot select primary user
+            if user.role.name == 'practice_manager' and 'primary_user_uuid' in attrs:
+                raise serializers.ValidationError(
+                    "Practice managers cannot select primary user. They automatically become the primary member."
+                )
+    
+        return attrs
 
     def validate_organization_type(self, value):
         """Validate organization type against model choices"""
@@ -493,23 +743,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError("User not found.")
         return value
 
-    def validate(self, attrs):
-        """Validate based on user role"""
-        request = self.context.get('request')
-        if request and request.user:
-            user = request.user
-            
-            # Superadmin can optionally select a primary user
-            if user.role.name == 'superadmin':
-                # primary_user_uuid is optional for superadmin
-                pass
-            
-            # Practice managers cannot select primary user (they become primary automatically)
-            elif user.role.name == 'practice_manager':
-                if 'primary_user_uuid' in attrs:
-                    raise serializers.ValidationError("Practice managers cannot select primary user. They automatically become the primary member.")
-        
-        return attrs
+
 
     def create(self, validated_data):
         """Create organization and handle membership based on user role"""
@@ -707,3 +941,89 @@ class OrganizationListSerializer(serializers.ModelSerializer):
             'uuid': obj.state.uuid,
             'name': obj.state.name,
         }
+    
+# Session serializer
+class SessionSerializer(serializers.Serializer):
+    """Serializer for the /auth/session endpoint"""
+    
+    # User info
+    uuid = serializers.UUIDField(source='user.uuid')
+    email = serializers.EmailField(source='user.email')
+    first_name = serializers.CharField(source='user.first_name')
+    last_name = serializers.CharField(source='user.last_name')
+    is_active = serializers.BooleanField(source='user.is_active')
+    is_email_verified = serializers.BooleanField(source='user.is_email_verified')
+    created_at = serializers.DateTimeField(source='user.created_at')
+    updated_at = serializers.DateTimeField(source='user.updated_at')
+    
+    # Role info
+    role = serializers.SerializerMethodField()
+    
+    # Organization memberships
+    organization_memberships = serializers.SerializerMethodField()
+    
+    # Permissions (empty for now)
+    permissions = serializers.SerializerMethodField()
+    
+    # Session info
+    session_info = serializers.SerializerMethodField()
+    
+    def get_role(self, obj):
+        """Get role information"""
+        user = obj['user']
+        if user.role:
+            return {
+                'name': user.role.name,
+                'display_name': user.role.display_name,
+                'description': user.role.description
+            }
+        return None
+    
+    def get_organization_memberships(self, obj):
+        """Get organization memberships with all required fields"""
+        user = obj['user']
+        memberships = user.organization_memberships.filter(is_active=True).select_related(
+            'organization', 'invited_by'
+        )
+        
+        membership_data = []
+        for membership in memberships:
+            membership_data.append({
+                'id': membership.id,
+                'uuid': str(membership.uuid),
+                'user': str(membership.user.uuid),
+                'organization': str(membership.organization.uuid),
+                'status': membership.status,
+                'is_primary': membership.is_primary,
+                'is_active': membership.is_active,
+                'employee_id': membership.employee_id,
+                'department': membership.department,
+                'job_title': membership.job_title,
+                'start_date': membership.start_date,
+                'end_date': membership.end_date,
+                'invited_at': membership.invited_at,
+                'joined_at': membership.joined_at,
+                'user_name': f"{membership.user.first_name} {membership.user.last_name}".strip(),
+                'user_email': membership.user.email,
+                'user_role': membership.user.role.name,
+                'organization_name': membership.organization.name,
+                'invited_by_name': f"{membership.invited_by.first_name} {membership.invited_by.last_name}".strip() if membership.invited_by else None
+            })
+        
+        return membership_data
+    
+    def get_permissions(self, obj):
+        """Get permissions (empty for now as requested)"""
+        return []
+    
+    def get_session_info(self, obj):
+        """Get session information"""
+        session = obj.get('session')
+        if session:
+            return {
+                'session_started_at': session.login_at,
+                'session_expires_at': session.expires_at,
+                'access_token': obj.get('access_token'),
+                'refresh_token': obj.get('refresh_token')
+            }
+        return None

@@ -157,6 +157,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     # Role - defaults to practice_manager
     role = models.ForeignKey(UserRoles, on_delete=models.PROTECT, related_name='users')
     
+    # 2FA fields
+    is_2fa_enabled = models.BooleanField(default=False)    
+    
     # Status fields
     is_active = models.BooleanField(default=True)
     is_superuser = models.BooleanField(default=False)
@@ -418,9 +421,9 @@ class UserDetails(models.Model):
     address_line_1 = models.CharField(max_length=255, blank=True)
     address_line_2 = models.CharField(max_length=255, blank=True)
     city = models.CharField(max_length=100, blank=True)
-    state = models.CharField(max_length=100, blank=True)
+    state = models.ForeignKey('others.State', on_delete=models.SET_NULL, null=True, blank=True, related_name='user_details')
     postal_code = models.CharField(max_length=20, blank=True)
-    country = models.CharField(max_length=100, blank=True)
+    country = models.ForeignKey('others.Country', on_delete=models.SET_NULL, null=True, blank=True, related_name='user_details')
     
     # Professional information (for dental staff)
     license_number = models.CharField(max_length=100, blank=True, null=True)

@@ -259,8 +259,6 @@ if DEBUG:
 #     }
 # }
 
-<<<<<<< Updated upstream
-=======
 # Django Channels Configuration
 CHANNEL_LAYERS = {
     'default': {
@@ -280,7 +278,6 @@ CHANNEL_LAYERS = {
 # ASGI Application Configuration
 ASGI_APPLICATION = 'core_services.asgi.application'
 
->>>>>>> Stashed changes
 # Frontend URL
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000')
 

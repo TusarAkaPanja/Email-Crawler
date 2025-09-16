@@ -16,7 +16,7 @@ from .serializers import (
     LogoutSerializer, UserInfoSerializer
 )
 from accounts.models import User, OTP, UserRoles, UserSession
-from utils.email_utils import send_verification_email, send_password_reset_email, send_welcome_email, send_password_reset_success_email
+from utils.email_utils import send_verification_email, send_password_reset_email, send_welcome_email, send_password_reset_success_email, send_twofa_verification_email
 from .utils import (
     DeviceTracker, LocationTracker, SessionManager, 
     AuthenticationTracker, OTPManager, get_client_ip
@@ -24,8 +24,8 @@ from .utils import (
 import logging
 
 logger = logging.getLogger(__name__)
-from accounts.serializers import UserSerializer, OrganizationListSerializer
-from authentication.serializers import ResendVerificationSerializer, VerifyOTPSerializer
+from accounts.serializers import SessionSerializer, UserSerializer, OrganizationListSerializer
+from authentication.serializers import ResendVerificationSerializer, VerifyOTPSerializer, ResendOTPSerializer
 
 User = get_user_model()
 
@@ -33,6 +33,9 @@ User = get_user_model()
 class CustomTokenObtainPairView(APIView):
     """
     Custom login view with device tracking and location monitoring
+    
+    If 2FA is enabled for the user, sends an OTP via email for verification
+    before completing the login process and issuing tokens.
     """
     serializer_class = LoginSerializer
     permission_classes = [permissions.AllowAny]
@@ -52,7 +55,44 @@ class CustomTokenObtainPairView(APIView):
                 email = serializer.validated_data.get('email')
                 password = serializer.validated_data.get('decrypted_password')  # Use decrypted password
                 ip_address = get_client_ip(request)
-                print(f"IP Address: {ip_address}")
+                
+                # Check if this login requires 2FA verification (serializer identified user with 2FA enabled)
+                if serializer.validated_data.get('requires_2fa'):
+                    user = serializer.validated_data.get('user')
+                    
+                    # Before sending OTP, first verify the password is correct
+                    if not user.check_password(password):
+                        AuthenticationTracker.log_login_attempt(
+                            user, email, request, False, 'invalid_credentials'
+                        )
+                        return APIResponseBuilder.error(
+                            message="Invalid email or password",
+                            status_code=status.HTTP_401_UNAUTHORIZED
+                        )
+                    
+                    # Generate and send OTP for 2FA
+                    otp_code, otp_record = OTPManager.create_otp(
+                        user=user,
+                        otp_type='two_factor',
+                        sent_to=user.email,
+                        expiry_minutes=10
+                    )
+                    
+                    # Send OTP email
+                    # Note: You would need to implement this email function
+                    send_twofa_verification_email(user, otp_code)
+                    
+                    # Return response indicating 2FA is required
+                    return APIResponseBuilder.success(
+                        message="Two-factor authentication required. An OTP has been sent to your email.",
+                        data={
+                            'requires_verification': True,
+                            'verification_type': 'two_factor',
+                            'email': email,
+                            'expires_in_minutes': 10
+                        },
+                        status_code=status.HTTP_202_ACCEPTED  # 202 Accepted - the request is being processed
+                    )
                 
                 # Check rate limiting
                 rate_limit_check = AuthenticationTracker.check_rate_limiting(email, ip_address)
@@ -222,7 +262,8 @@ class CustomTokenObtainPairView(APIView):
                 user_data = UserSerializer(authenticated_user).data
                 user_data['role'] = {
                     'name': authenticated_user.role.name,
-                    'display_name': authenticated_user.role.display_name
+                    'display_name': authenticated_user.role.display_name,
+                    'is_2fa_enabled': authenticated_user.is_2fa_enabled
                 }
                 
                 response_data = {
@@ -352,7 +393,20 @@ class CustomTokenRefreshView(TokenRefreshView):
                 new_access_token['device_id'] = session.device.device_id
                 new_access_token['session_key'] = session.session_key
                 new_access_token['jti'] = access_jti
-                
+                new_access_token["user_uuid"] = str(user.uuid)
+                new_access_token["role"] = (
+                    user.role.name if hasattr(user, "role") else None
+                )
+
+                # Optional: include organization UUID if needed
+                organization_membership = user.organization_memberships.filter(
+                    is_active=True
+                ).first()
+                new_access_token["organization_uuid"] = (
+                    str(organization_membership.organization.uuid)
+                    if organization_membership
+                    else None
+                )                
                 # Update session tracking
                 session.refresh_token_used()
                 
@@ -996,12 +1050,81 @@ class VerifyOTPView(APIView):
                 )
 
             elif otp_type == 'two_factor':
-                response_data['next_step'] = 'complete_login'
-                response_data['message'] = 'Two-factor authentication successful.'
+                # For two-factor authentication during login, we need to complete the login process
+                # and generate tokens just like in the regular login flow
+                
+                # Track device and location
+                device, device_created = DeviceTracker.get_or_create_device(user, request)
+                location, location_created = LocationTracker.get_or_create_location(
+                    user, device, request
+                )
+                
+                # Generate JWT tokens
+                refresh = RefreshToken.for_user(user)
+                access_token = refresh.access_token
+                
+                # Get refresh token's JTI for session tracking
+                refresh_jti = refresh.payload.get('jti')
+                
+                # Create session record using refresh token's JTI
+                session = SessionManager.create_session(
+                    user, device, location, refresh_jti
+                )
+                
+                # Generate unique JTI for access token
+                access_jti = str(uuid.uuid4())
+
+                organization_uuid = user.organization_memberships.filter(is_active=True).first().organization.uuid if user.organization_memberships.filter(is_active=True).first() else None
+                
+                # Add custom claims to access token
+                access_token['device_id'] = device.device_id
+                access_token['session_key'] = session.session_key
+                access_token['jti'] = access_jti
+                access_token['user_uuid'] = str(user.uuid)
+                access_token['role'] = user.role.name
+                access_token['organization_uuid'] = str(organization_uuid) if organization_uuid else None
+                
+                # Update user's last login
+                user.last_login = timezone.now()
+                user.save()
+                
+                # Log successful login attempt
+                AuthenticationTracker.log_login_attempt(
+                    user, user.email, request, True
+                )
+                
+                # Prepare response data with tokens
+                user_data = UserSerializer(user).data
+                user_data['role'] = {
+                    'name': user.role.name,
+                    'display_name': user.role.display_name
+                }
+                
+                login_response_data = {
+                    'access': str(access_token),
+                    'refresh': str(refresh),
+                    'user': user_data,
+                    'session': {
+                        'id': session.id,
+                        'expires_at': session.expires_at,
+                        'device': {
+                            'id': device.id,
+                            'name': device.device_name,
+                            'type': device.device_type,
+                            'is_new': device_created
+                        },
+                        'location': {
+                            'city': location.city,
+                            'country': location.country,
+                            'is_new': location_created
+                        }
+                    }
+                }
                 
                 return APIResponseBuilder.success(
-                    message="Two-factor authentication successful.",
-                    data=response_data
+                    message="Two-factor authentication successful. You are now logged in.",
+                    data=login_response_data,
+                    status_code=status.HTTP_200_OK
                 )
 
             elif otp_type == 'phone_verification':
@@ -1038,5 +1161,225 @@ class VerifyOTPView(APIView):
             return APIResponseBuilder.error(
                 message="Something went wrong. Please try again later. If the problem persists, please contact support.",
                 errors=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class ResendOTPView(APIView):
+    """Resend any type of OTP"""
+    permission_classes = [permissions.AllowAny]
+    
+    def post(self, request):
+        try:
+            serializer = ResendOTPSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            
+            user = serializer.validated_data['user']
+            otp_type = serializer.validated_data['otp_type']
+            
+            # Invalidate previous OTPs of the same type for this user
+            active_otps = OTP.objects.filter(
+                user=user,
+                otp_type=otp_type,
+                is_used=False,
+                expires_at__gt=timezone.now()
+            )
+            
+            for old_otp in active_otps:
+                old_otp.is_used = True
+                old_otp.used_at = timezone.now()
+                old_otp.save(update_fields=['is_used', 'used_at'])
+            
+            # Generate new OTP with appropriate expiry
+            expiry_minutes = 10
+            if otp_type == 'password_reset':
+                expiry_minutes = 10
+            elif otp_type == 'two_factor':
+                expiry_minutes = 10
+            elif otp_type == 'email_verification':
+                expiry_minutes = 30
+            elif otp_type == 'phone_verification':
+                expiry_minutes = 10
+            
+            # Create new OTP
+            otp_code, otp_record = OTPManager.create_otp(
+                user=user,
+                otp_type=otp_type,
+                sent_to=user.email,
+                expiry_minutes=expiry_minutes
+            )
+            
+            # Send OTP based on type
+            email_sent = False
+            if otp_type == 'email_verification':
+                email_sent = send_verification_email(user, otp_code, expiry_minutes=expiry_minutes)
+            elif otp_type == 'password_reset':
+                email_sent = send_password_reset_email(user, otp_code, expiry_minutes=expiry_minutes)
+            elif otp_type == 'two_factor':
+                email_sent = send_twofa_verification_email(user, otp_code)
+            else:
+                # For other OTP types like phone verification
+                # This would need implementation for SMS service or other verification methods
+                email_sent = False
+                # If not implemented, return error
+                return APIResponseBuilder.error(
+                    message=f"Sending {otp_type} OTP is not implemented yet.",
+                    status_code=status.HTTP_501_NOT_IMPLEMENTED
+                )
+            
+            if not email_sent:
+                # Remove OTP record if email failed
+                otp_record.delete()
+                return APIResponseBuilder.error(
+                    message=f"Failed to send {otp_type} OTP. Please try again later.",
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+            
+            return APIResponseBuilder.success(
+                message=f"{otp_type.replace('_', ' ').title()} code sent successfully! Please check your email.",
+                data={
+                    'otp_type': otp_type,
+                    'email_sent': email_sent,
+                    'expires_in_minutes': expiry_minutes,
+                    'sent_to': user.email
+                }
+            )
+            
+        except Exception as e:
+            logger.error(f"Error resending OTP: {str(e)}")
+            return APIResponseBuilder.error(
+                message="An error occurred while sending OTP",
+                errors=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class Enable2FAView(APIView):
+    """Enable 2FA"""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        try:
+            user = request.user
+            
+            # Check if 2FA is already enabled
+            if user.is_2fa_enabled:
+                return APIResponseBuilder.error(
+                    message="Two-factor authentication is already enabled",
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            
+            # Enable 2FA
+            user.is_2fa_enabled = True
+            user.save(update_fields=['is_2fa_enabled'])
+            
+            # Logout the user from all sessions and devices
+            SessionManager.end_other_sessions(user)
+            
+            return APIResponseBuilder.success(
+                message="Two-factor authentication has been enabled successfully. You have been logged out from all other devices.",
+                status_code=status.HTTP_200_OK
+            )
+        
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message="An error occurred while enabling two-factor authentication",
+                errors=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class Disable2FAView(APIView):
+    """Disable 2FA"""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        try:
+            user = request.user
+            
+            # Check if 2FA is already disabled
+            if not user.is_2fa_enabled:
+                return APIResponseBuilder.error(
+                    message="Two-factor authentication is already disabled",
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            
+            # Disable 2FA
+            user.is_2fa_enabled = False
+            user.save(update_fields=['is_2fa_enabled'])
+            
+            return APIResponseBuilder.success(
+                message="Two-factor authentication has been disabled successfully",
+                status_code=status.HTTP_200_OK
+            )
+        
+        except Exception as e:
+            return APIResponseBuilder.error(
+                message="An error occurred while disabling two-factor authentication",
+                errors=str(e),
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+# Session View
+class SessionView(APIView):
+    """
+    Get current user's session information including profile and session details
+    """
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get(self, request):
+        """Get current user's session information"""
+        try:
+            user = request.user
+            
+            # Get current session from the token (middleware already validated it)
+            current_session = None
+            access_token = None
+            
+            # Extract session info from the authorization header
+            auth_header = request.META.get('HTTP_AUTHORIZATION')
+            if auth_header and auth_header.startswith('Bearer '):
+                access_token = auth_header.split(' ')[1]
+                refresh_token = str(RefreshToken.for_user(user))
+
+                # Get session from token
+                try:
+                    import jwt
+                    from django.conf import settings
+                    
+                    decoded_token = jwt.decode(
+                        access_token, 
+                        settings.SECRET_KEY, 
+                        algorithms=['HS256']
+                    )
+                    
+                    session_key = decoded_token.get('session_key')
+                    if session_key:
+                        current_session = UserSession.objects.filter(
+                            user=user,
+                            session_key=session_key,
+                            is_active=True
+                        ).first()
+                        
+                except Exception:
+                    # If token decoding fails, continue without session info
+                    pass
+            
+            session_data = {
+                'user': user,
+                'session': current_session,
+                'access_token': access_token,
+                'refresh_token': refresh_token
+            }
+            
+            serializer = SessionSerializer(session_data)
+            
+            return APIResponseBuilder.success(
+                message="Session information retrieved successfully",
+                data=serializer.data
+            )
+            
+        except Exception as e:
+            return APIResponseBuilder.error(
+                errors=str(e),
+                message="An error occurred while retrieving session information",
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
