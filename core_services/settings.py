@@ -259,6 +259,28 @@ if DEBUG:
 #     }
 # }
 
+<<<<<<< Updated upstream
+=======
+# Django Channels Configuration
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels_redis.core.RedisChannelLayer',
+        'CONFIG': {
+            'hosts': [os.getenv('REDIS_URL', 'redis://localhost:6379/0')],
+            'host': os.getenv('REDIS_HOST', 'localhost'),  # Redis host
+            'port': int(os.getenv('REDIS_PORT', '6379')),  # Redis port
+            'password': os.getenv('REDIS_PASSWORD', ''),  # Redis password for authentication
+            'capacity': 1500,  # Number of messages that can be pending in a channel
+            'expiry': 60,      # Channel expiry time in seconds
+            'group_expiry': 86400,  # Group expiry time in seconds (24 hours)
+        },
+    },
+}
+
+# ASGI Application Configuration
+ASGI_APPLICATION = 'core_services.asgi.application'
+
+>>>>>>> Stashed changes
 # Frontend URL
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000')
 
