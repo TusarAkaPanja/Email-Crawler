@@ -30,12 +30,16 @@ THIRD_PARTY_APPS = [
     'rest_framework_simplejwt',
     'rest_framework_simplejwt.token_blacklist',  # Required for token blacklisting
     'corsheaders',
+    'channels',  # Django Channels for WebSocket support
 ]
 
 LOCAL_APPS = [
     'accounts',
     'authentication',
     'others',
+    'template_engine',
+    'inventory_management',
+    'websocket',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -281,6 +285,9 @@ ASGI_APPLICATION = 'core_services.asgi.application'
 # Frontend URL
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000')
 
+# OpenAI Configuration
+OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
+
 # Role-based Authentication Settings
 ROLE_EXEMPT_URLS = [
     'api/auth/login/',
@@ -290,6 +297,7 @@ ROLE_EXEMPT_URLS = [
     'api/auth/refresh/',
     'api/auth/verify-email/',
     'api/auth/verify-otp/',
+    'api/auth/resend-otp/',
     'api/auth/resend-verification/',
     'api/docs/',
     'api/schema/',
