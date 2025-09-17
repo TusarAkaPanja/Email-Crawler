@@ -37,7 +37,7 @@ RUN pip install daphne uvicorn[standard]
 COPY . .
 
 # Create necessary directories
-RUN mkdir -p /app/staticfiles /app/media /app/logs /app/data /app/temp/audio /var/log/supervisor
+RUN mkdir -p /app/staticfiles /app/media /app/logs /app/data /app/temp/audio
 
 # Copy SSL certificates and configuration files
 # Note: The data directory should contain your SSL certificates
